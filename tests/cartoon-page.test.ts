@@ -114,8 +114,9 @@ describe("past-date cartoon screen", () => {
     setPayload(payload({ cartoon, canRequest: true }));
     const html = render();
     expect(html).toContain("선정할 뉴스를 확인하지 못했어요");
-    expect(html).toContain("방송 선두 기사와 다른 매체의 보도를 다시 확인할 수 있어요.");
-    expect(html).toContain("근거가 부족하면 다른 기사로 대신 채우지 않아요.");
+    expect(html).toContain("방송 첫 뉴스를 우선 확인하고, 선정이 어려우면 같은 날짜의 다른 주요 기사에서도 찾아요.");
+    expect(html).toContain("독립 매체 두 곳에서 확인된 뉴스로 다시 선정해요.");
+    expect(html).not.toContain("다른 기사로 대신 채우지 않아요");
     expect(html).toContain("뉴스 다시 선정하기");
     expect(html).toContain("1 / 3회 사용");
     expect(mocks.start).not.toHaveBeenCalled();
@@ -124,6 +125,38 @@ describe("past-date cartoon screen", () => {
     setPayload(payload({ cartoon, canRequest: true }), { posting: true });
     expect(render()).toContain("대표 뉴스를 살펴보고 있어요");
     expect(render()).not.toContain("뉴스 다시 선정하기");
+  });
+
+  test.each([
+    ["available_lead", "확인 가능한 방송 주요 뉴스", "일부 방송의 첫 보도를 선정 후보로 활용하기 어려워"],
+    ["verified_news", "당일 주요 뉴스로 대체 선정", "독립 매체 두 곳 이상에서 확인한 같은 날짜의 주요 뉴스"],
+  ])("explains the server-selected %s fallback beside the news headline", (selectionMethod, title, explanation) => {
+    setPayload(payload({ canRequest: false, cartoon: { date, status: "ready", headline: "확인된 당일 뉴스", selectionMethod,
+      summary: "당일 보도에서 확인한 요약", selectionReason: "시민 생활에 영향을 주는 결정", sources: [] } }));
+    const html = render();
+    expect(html).toContain('aria-label="뉴스 선정 안내"');
+    expect(html).toContain(title);
+    expect(html).toContain(explanation);
+    expect(html.indexOf(title)).toBeGreaterThan(html.indexOf("확인된 당일 뉴스"));
+    expect(html.indexOf(title)).toBeLessThan(html.indexOf("두 장면 비교"));
+    if (selectionMethod === "verified_news") {
+      expect(html).toContain("이날의 주요 뉴스");
+      expect(html).not.toContain("이날의 대표 뉴스");
+      expect(html).not.toContain("방송 선두 배치 확인");
+    }
+  });
+
+  test.each([undefined, null, "broadcast_lead", "unknown", "__proto__"])("does not invent fallback labels for legacy or unrecognized method %s", selectionMethod => {
+    setPayload(payload({ cartoon: { date, status: "ready", headline: "기존에 저장된 뉴스", selectionMethod, sources: [] } }));
+    expect(render()).not.toContain('aria-label="뉴스 선정 안내"');
+  });
+
+  test("old unavailable errors do not advertise the retired no-fallback policy", () => {
+    setPayload(payload({ canRequest: false, cartoon: { date, status: "unavailable", attempts: 1,
+      error: "다른 기사로 대신 채우지 않았어요.", retryAt: null } }));
+    const html = render();
+    expect(html).not.toContain("다른 기사로 대신 채우지 않았어요");
+    expect(html).toContain("다시 불러와 재선정 가능 여부를 확인해 주세요");
   });
 
   test("a completed edition puts its original source before the expandable stored pictures", () => {

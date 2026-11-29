@@ -257,12 +257,16 @@ describe("daily cartoon candidate discovery and editorial ranking", () => {
     expect(result.audit.rejected).toContainEqual({ url: urls[1], reason: "outside_cutoff_or_background_window" });
     expect(result.audit.retryEvidence.recoveredUrls).toEqual([]);
   });
-  test("dated official broadcasts are required before any paid request", async () => {
+  test("missing or unusable broadcast listings fall back to directly verified same-day reporting", async () => {
     for (const headlines of [[], [{ ...broadcast(), prominence: { ...broadcast().prominence, editionDate: "2026-11-24" } }], [broadcast(urls[0], 2)]]) {
       headlineMock.mockResolvedValue(headlines);
-      expect(await selectCartoonNews(day, now)).toMatchObject({ selection: null, audit: { abstentionReason: "no_verified_broadcast_leads", strongestLeadCount: 0 } });
+      respond();
+      const result = await selectCartoonNews(day, now);
+      expect(result).toMatchObject({ audit: { selectionMethod: "verified_news", abstentionReason: null, strongestLeadCount: 0, selectedIssueId: "transport" } });
+      expect(result.selection?.sources.map(source => source.url)).toEqual([...urls].sort());
     }
-    expect(fetchMock).not.toHaveBeenCalled(); expect(inspectMock).not.toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledTimes(6);
+    for (const index of [0, 2, 4]) expect(input(index).requiredLeads).toEqual([]);
   });
   test("a common broadcast lead excludes a separately corroborated generic market story", async () => {
     const marketUrls = ["https://www.yna.co.kr/view/AKR20261125000100001", "https://www.khan.co.kr/article/202611250002001"];
@@ -273,9 +277,10 @@ describe("daily cartoon candidate discovery and editorial ranking", () => {
       ranking: [rank("market", marketUrls, { editorialFacts: editorialFacts({ consequence: "acute_emergency" }) }), rank()], selection: selection(),
     });
     const result = await selectCartoonNews(day, now);
-    expect(result.audit).toMatchObject({ strongestLeadCount: 2, eligibleIssues: [{ id: "transport" }],
+    expect(result.audit).toMatchObject({ strongestLeadCount: 2, selectionMethod: "broadcast_lead",
       leadIssues: [{ issueId: "transport", leadingPublishers: ["news.sbs.co.kr", "imnews.imbc.com"] }] });
-    expect(input(1).issues.map((event: { id: string; selectionEligible: boolean }) => [event.id, event.selectionEligible])).toEqual([["transport", true], ["market", false]]);
+    expect(input(1).issues.map((event: { id: string; selectionEligible: boolean }) => [event.id, event.selectionEligible])).toEqual([["transport", true], ["market", true]]);
+    expect(result.audit.eligibleIssues.map(event => event.id)).toEqual(["transport", "market"]);
     expect(result.audit.comparisonIssues.map(event => event.id)).toEqual(["transport", "market"]);
     expect(result.audit.ranking.map(event => event.issueId)).toEqual(["market", "transport"]);
     expect(input(1).issues[0].officialBroadcastHeadlines).toHaveLength(2);
@@ -287,15 +292,19 @@ describe("daily cartoon candidate discovery and editorial ranking", () => {
     expect(result.audit.broadcastHeadlines.every(headline => headline.sourceId && !("url" in headline))).toBe(true);
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
-  test("an uncorroborated common lead cannot fall back to a generic candidate with easier evidence", async () => {
+  test("an uncorroborated common lead falls back to independently verified same-day major news", async () => {
     const marketUrls = ["https://www.yna.co.kr/view/AKR20261125000100001", urls[1]];
     headlineMock.mockResolvedValue([broadcast(), broadcast(mbcUrl)]);
     articles = [evidence(urls[0], bodies[0]), evidence(mbcUrl, bodies[1], { origin: "news.sbs.co.kr" }),
       evidence(marketUrls[0], bodies[2]), evidence(marketUrls[1], bodies[3])];
-    fetchMock.mockResolvedValueOnce(Response.json(discovery([issue("transport", [urls[0], mbcUrl]), issue("market", marketUrls)], [urls[0], mbcUrl, ...marketUrls])));
-    expect(await selectCartoonNews(day, now)).toMatchObject({ selection: null, audit: { strongestLeadCount: 2,
-      eligibleIssues: [], abstentionReason: "insufficient_priority_lead_evidence" } });
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    respond(discovery([issue("transport", [urls[0], mbcUrl]), issue("market", marketUrls)], [urls[0], mbcUrl, ...marketUrls]), {
+      ranking: [rank("market", marketUrls)], selection: selection("market"),
+    });
+    const result = await selectCartoonNews(day, now);
+    expect(result).toMatchObject({ audit: { strongestLeadCount: 2, selectedIssueId: "market", selectionMethod: "verified_news",
+      eligibleIssues: [{ id: "market" }], abstentionReason: null } });
+    expect(result.selection?.sources.map(source => source.url)).toEqual([...marketUrls].sort());
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
   test("a refused publisher is replaced by verified independent evidence in the same targeted search", async () => {
     automaticEmptyCorroboration = false;
@@ -334,7 +343,7 @@ describe("daily cartoon candidate discovery and editorial ranking", () => {
     expect(result.selection?.sources.map(source => source.url)).toEqual([mbcUrl, additional]);
   });
   test.each(["empty", "same_publisher", "unobserved", "wire_copy", "old_publication", "late_modification"])(
-    "an unsuccessful rescue (%s) cannot hide an uncorroborated competing lead", async kind => {
+    "an unsuccessful rescue (%s) retains diagnostics and selects the independently verified competing lead", async kind => {
       automaticEmptyCorroboration = false;
       const independent = "https://www.khan.co.kr/article/202611250002001";
       const samePublisher = "https://imnews.imbc.com/replay/2026/nwdesk/article/6867907_37005.html";
@@ -347,24 +356,53 @@ describe("daily cartoon candidate discovery and editorial ranking", () => {
         [{ leadId: "lead-1", issueId: "transport" }, { leadId: "lead-2", issueId: "international" }])));
       fetchMock.mockResolvedValueOnce(exactResponse(corroboration([{ issueId: "international", urls: kind === "empty" ? [] : [proposed] }],
         kind === "unobserved" ? [] : [proposed])));
+      fetchMock.mockResolvedValueOnce(Response.json(completed({ ranking: [rank()], selection: selection() })));
       const result = await selectCartoonNews(day, now);
-      expect(result).toMatchObject({ selection: null, audit: { abstentionReason: "incomplete_priority_lead_evidence",
+      expect(result).toMatchObject({ audit: { abstentionReason: null, selectedIssueId: "transport", selectionMethod: "available_lead",
         corroboration: { status: "searched", targetIssueIds: ["international"] } } });
+      expect(result.selection?.sources.map(source => source.url)).toEqual(urls);
       expect(result.audit.eligibleIssues.map(entry => entry.id)).toEqual(["transport"]);
-      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(fetchMock).toHaveBeenCalledTimes(3);
       expect(inspectedUrls().filter(url => url === proposed)).toHaveLength(["empty", "same_publisher", "unobserved"].includes(kind) ? 0 : 1);
     },
   );
-  test.each(["unknown", "duplicate", "missing"])("rejects %s corroboration issue IDs without changing discovery assignments", async kind => {
+  test.each(["unknown", "duplicate", "missing"])("discards %s corroboration issue IDs without changing discovery assignments", async kind => {
     automaticEmptyCorroboration = false;
     fetchMock.mockResolvedValueOnce(Response.json(discovery([issue("transport", [urls[0]])], [urls[0]], [{ leadId: "lead-1", issueId: "transport" }])));
     const proposal = { issueId: "transport", urls: [urls[1]] };
     fetchMock.mockResolvedValueOnce(exactResponse(corroboration(kind === "unknown" ? [{ ...proposal, issueId: "invented" }]
       : kind === "duplicate" ? [proposal, proposal] : [])));
-    await expect(selectCartoonNews(day, now)).rejects.toMatchObject({ message, code: "corroboration_ids_invalid" });
+    const result = await selectCartoonNews(day, now);
+    expect(result).toMatchObject({ selection: null, audit: { selectedIssueId: null, abstentionReason: "insufficient_verified_news_evidence",
+      corroboration: { status: "failed", addedUrls: [] } } });
     expect(inspectedUrls()).toEqual([urls[0]]);
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
+  test.each(["http_500", "timeout", "incomplete", "malformed"])(
+    "optional corroboration %s failure preserves a verified fallback and the ranking budget", async failure => {
+      automaticEmptyCorroboration = false;
+      const timeout = vi.spyOn(AbortSignal, "timeout");
+      headlineMock.mockResolvedValue([broadcast(), broadcast(mbcUrl)]);
+      articles.push(evidence(mbcUrl, bodies[2]));
+      fetchMock.mockResolvedValueOnce(Response.json(discovery([issue(), issue("other", [mbcUrl])], [...urls, mbcUrl])));
+      if (failure === "timeout") fetchMock.mockImplementationOnce(async () => {
+        vi.setSystemTime(new Date(now.getTime() + 20_000));
+        throw new DOMException("PRIVATE_PROVIDER_TIMEOUT", "TimeoutError");
+      });
+      else if (failure === "http_500") fetchMock.mockResolvedValueOnce(Response.json({ error: "PRIVATE_PROVIDER_ERROR" }, { status: 500 }));
+      else if (failure === "incomplete") fetchMock.mockResolvedValueOnce(exactResponse({ status: "incomplete", output: [] }));
+      else fetchMock.mockResolvedValueOnce(exactResponse({ status: "completed", output: [{ type: "message", content: [{ type: "output_text", text: "{" }] }] }));
+      fetchMock.mockResolvedValueOnce(Response.json(completed({ ranking: [rank()], selection: selection() })));
+      const result = await selectCartoonNews(day, now, now.getTime() + 100_000);
+      expect(result).toMatchObject({ audit: { selectedIssueId: "transport", selectionMethod: "available_lead", abstentionReason: null,
+        corroboration: { status: "failed", targetIssueIds: ["other"], addedUrls: [] } } });
+      expect(result.selection?.sources.map(source => source.url)).toEqual(urls);
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+      expect(timeout.mock.calls.map(([ms]) => ms)).toEqual([44_000, 20_000, 20_000]);
+      expect(inspectedUrls()).toEqual([urls[0], mbcUrl, urls[1]]);
+      expect(JSON.stringify(result)).not.toContain("PRIVATE_PROVIDER");
+      expect(JSON.stringify(vi.mocked(console.warn).mock.calls)).not.toContain("PRIVATE_PROVIDER");
+    });
   test("corroboration cannot attach another event's assigned official lead as independent evidence", async () => {
     automaticEmptyCorroboration = false;
     headlineMock.mockResolvedValue([broadcast(), broadcast(mbcUrl)]);
@@ -372,12 +410,13 @@ describe("daily cartoon candidate discovery and editorial ranking", () => {
     fetchMock.mockResolvedValueOnce(Response.json(discovery([issue(), issue("international", [mbcUrl])], [...urls, mbcUrl],
       [{ leadId: "lead-1", issueId: "transport" }, { leadId: "lead-2", issueId: "international" }])));
     fetchMock.mockResolvedValueOnce(exactResponse(corroboration([{ issueId: "international", urls: [urls[0]] }])));
+    fetchMock.mockResolvedValueOnce(Response.json(completed({ ranking: [rank()], selection: selection() })));
     const result = await selectCartoonNews(day, now);
-    expect(result).toMatchObject({ selection: null, audit: { abstentionReason: "incomplete_priority_lead_evidence",
+    expect(result).toMatchObject({ audit: { abstentionReason: null, selectedIssueId: "transport", selectionMethod: "available_lead",
       corroboration: { status: "searched", targetIssueIds: ["international"], addedUrls: [] } } });
     expect(result.audit.articles.filter(article => article.groups.some(group => group.issueId === "international")).map(article => article.url)).toEqual([mbcUrl]);
     expect(inspectedUrls()).toEqual([urls[0], mbcUrl, urls[1]]);
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
   });
   test.each([false, true])("initial attempts including retry probes (%s) leave exactly four of 24 slots for targeted corroboration", async retry => {
     automaticEmptyCorroboration = false;
@@ -418,7 +457,8 @@ describe("daily cartoon candidate discovery and editorial ranking", () => {
     expect(inspectMock.mock.calls[2][0]).toHaveLength(4);
     expect(inspectMock.mock.calls[2][1]).toEqual({ deadline: now.getTime() + 6000, maxArticles: 4 });
     expect(result.audit.corroboration.addedUrls.sort()).toEqual(extra.flat().sort());
-    expect(result.audit.eligibleIssues.map(entry => entry.id).sort()).toEqual(["event_0", "event_1"]);
+    expect(result.audit.eligibleIssues.map(entry => entry.id).sort()).toEqual(result.audit.comparisonIssues.map(entry => entry.id).sort());
+    expect(result.audit.selectedIssueId).toMatch(/^event_[01]$/);
     expect(fetchMock).toHaveBeenCalledTimes(3);
   });
   test.each([
@@ -433,20 +473,64 @@ describe("daily cartoon candidate discovery and editorial ranking", () => {
     });
     if (repairMs) fetchMock.mockResolvedValueOnce(exactResponse(corroboration([{ issueId: "transport", urls: [] }])));
     const result = await selectCartoonNews(day, now, deadline);
-    expect(result).toMatchObject({ selection: null, audit: { abstentionReason: "insufficient_priority_lead_evidence",
+    expect(result).toMatchObject({ selection: null, audit: { abstentionReason: "insufficient_verified_news_evidence",
       corroboration: { status: repairMs ? "searched" : "budget_unavailable", targetIssueIds: ["transport"] } } });
     expect(timeout.mock.calls.map(([ms]) => ms)).toEqual(repairMs ? [44000, repairMs] : [44000]);
     expect(fetchMock).toHaveBeenCalledTimes(repairMs ? 2 : 1);
     if (repairMs) expect(elapsedMs + repairMs + 6000 + 20000 + 20000 + 2000).toBeLessThanOrEqual(100000);
   });
-  test("a highly ranked generic issue cannot be selected instead of the eligible broadcast lead", async () => {
+  test("a highly ranked generic issue remains a fallback while a viable broadcast lead wins", async () => {
     const genericUrls = ["https://www.yna.co.kr/view/AKR20261125000100001", "https://www.khan.co.kr/article/202611250002001"];
     articles.push(evidence(genericUrls[0], bodies[2]), evidence(genericUrls[1], bodies[3]));
     respond(discovery([issue(), issue("generic", genericUrls)], [...urls, ...genericUrls]), {
-      ranking: [rank("generic", genericUrls), rank()], selection: selection("generic"),
+      ranking: [rank("generic", genericUrls, { editorialFacts: editorialFacts({ consequence: "acute_emergency" }) }), rank()], selection: selection("generic"),
     });
-    await expect(selectCartoonNews(day, now)).rejects.toThrow(message);
+    const result = await selectCartoonNews(day, now);
+    expect(result.audit).toMatchObject({ selectedIssueId: "transport", selectionMethod: "broadcast_lead" });
+    expect(result.audit.ranking[0].issueId).toBe("generic");
+    expect(result.selection?.sources.map(source => source.url)).toEqual(urls);
   });
+  test.each([{ sameEvent: false }, { hasNewDevelopment: false }, { importance: "low" }])(
+    "verified major news remains selectable when a stronger joint broadcast event is unsuitable: %j", async rejection => {
+      const generic = ["https://www.yna.co.kr/view/AKR20261125000100001", "https://www.khan.co.kr/article/202611250002001"];
+      headlineMock.mockResolvedValue([broadcast(), broadcast(mbcUrl)]);
+      articles.push(evidence(mbcUrl, bodies[2]), evidence(generic[0], bodies[2]), evidence(generic[1], bodies[3]));
+      respond(discovery([issue("transport", [...urls, mbcUrl]), issue("generic", generic)], [...urls, mbcUrl, ...generic]), {
+        ranking: [rank("transport", urls, rejection), rank("generic", generic)], selection: selection("generic"),
+      });
+      const result = await selectCartoonNews(day, now);
+      expect(result.audit).toMatchObject({ strongestLeadCount: 2, selectedIssueId: "generic", selectionMethod: "verified_news", abstentionReason: null });
+      expect(result.selection?.sources.map(source => source.url)).toEqual([...generic].sort());
+      expect(result.selection?.sources.every(source => !source.prominence)).toBe(true);
+    });
+  test("a November 1 archive keeps a verified lead when the other broadcaster lacks independent corroboration", async () => {
+    const archiveDay = "2026-11-01", publishedAt = "2026-11-01T10:00:00.000Z";
+    headlineMock.mockResolvedValue([broadcast(), broadcast(mbcUrl)].map(lead => ({ ...lead,
+      prominence: { ...lead.prominence, editionDate: archiveDay } })));
+    articles = [evidence(urls[0], bodies[0], { publishedAt }), evidence(urls[1], bodies[1], { publishedAt }),
+      evidence(mbcUrl, bodies[2], { publishedAt })];
+    respond(discovery([issue(), issue("other", [mbcUrl])], [...urls, mbcUrl]), {
+      ranking: [rank()], selection: selection(),
+    });
+    const result = await selectCartoonNews(archiveDay, now);
+    expect(result.audit).toMatchObject({ date: archiveDay, cutoff: "2026-11-01T14:59:59.999Z", selectedIssueId: "transport",
+      selectionMethod: "available_lead", corroboration: { targetIssueIds: ["other"] }, abstentionReason: null });
+    expect(result.selection?.sources.map(source => source.publishedAt)).toEqual([publishedAt, publishedAt]);
+    expect(input(0).homepageLinks).toEqual([]);
+  });
+  test.each(["one_source", "wire_copy", "wrong_day", "unobserved"])(
+    "fallback without broadcast evidence still rejects %s sources", async invalid => {
+      headlineMock.mockResolvedValue([]);
+      if (invalid === "one_source") articles = [evidence()];
+      if (invalid === "wire_copy") articles[1] = evidence(urls[1], bodies[1], { origin: "news.sbs.co.kr" });
+      if (invalid === "wrong_day") articles[1] = evidence(urls[1], bodies[1], { publishedAt: "2026-11-24T01:00:00.000Z" });
+      fetchMock.mockResolvedValueOnce(Response.json(discovery([issue()], invalid === "unobserved" ? [urls[0]] : urls)));
+      const result = await selectCartoonNews(day, now);
+      expect(result).toMatchObject({ selection: null, audit: { selectionMethod: null, selectedIssueId: null,
+        abstentionReason: "insufficient_verified_news_evidence" } });
+      if (invalid === "unobserved") expect(inspectedUrls()).not.toContain(urls[1]);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
   test.each([false, true])("server facts determine the selected event and its own copy regardless of model order (reversed=%s)", async reversed => {
     const other = [mbcUrl, "https://www.khan.co.kr/article/202611250002001"];
     headlineMock.mockResolvedValue([broadcast(), broadcast(mbcUrl)]);
@@ -533,14 +617,14 @@ describe("daily cartoon candidate discovery and editorial ranking", () => {
       expect(JSON.stringify(result)).not.toContain("REJECTED_DRAFT_SENTINEL");
       expect(fetchMock).toHaveBeenCalledTimes(2);
     });
-  test.each(["unknown", "comparison_only", "duplicate_array"])("rejects %s drafts even when no eligible event remains viable", async kind => {
+  test.each(["unknown", "missing_fallback", "duplicate_array"])("rejects %s drafts even when no eligible event remains viable", async kind => {
     const genericUrls = ["https://www.yna.co.kr/view/AKR20261125000100001", "https://www.khan.co.kr/article/202611250002001"];
     articles.push(evidence(genericUrls[0], bodies[2]), evidence(genericUrls[1], bodies[3]));
     fetchMock.mockResolvedValueOnce(Response.json(discovery([issue(), issue("generic", genericUrls)], [...urls, ...genericUrls])));
     fetchMock.mockImplementationOnce(async (_url, options) => {
       const ledger = JSON.parse(JSON.parse(options!.body as string).input) as { issues: { id: string; sourceChoices: Choice[] }[] };
       const selections = kind === "duplicate_array" ? [selection(), selection()]
-        : { transport: null, ...copies([selection(kind === "unknown" ? "unknown" : "generic")]) };
+        : kind === "missing_fallback" ? { transport: null } : { transport: null, generic: null, ...copies([selection("unknown")]) };
       return exactResponse(completed({ ranking: ledger.issues.map(entry => choiceRank(entry.sourceChoices[0].id, entry.id, { sameEvent: false })),
         selections }));
     });
@@ -560,7 +644,7 @@ describe("daily cartoon candidate discovery and editorial ranking", () => {
     });
     await expect(selectCartoonNews(day, now)).rejects.toMatchObject({ message, code: "ranking_copies_invalid" });
   });
-  test("the response schema requires an explicit nullable copy key for every eligible issue and excludes comparison-only issues", async () => {
+  test("the response schema requires an explicit nullable copy key for every verified fallback and broadcast issue", async () => {
     const other = [mbcUrl, "https://www.khan.co.kr/article/202611250002001"];
     const generic = ["https://www.yna.co.kr/view/AKR20261125000100001", urls[1]];
     headlineMock.mockResolvedValue([broadcast(), broadcast(mbcUrl)]);
@@ -570,14 +654,14 @@ describe("daily cartoon candidate discovery and editorial ranking", () => {
     fetchMock.mockImplementationOnce(async (_url, options) => {
       const ledger = JSON.parse(JSON.parse(options!.body as string).input) as { issues: { id: string; sourceChoices: Choice[] }[] };
       return exactResponse(completed({ ranking: ledger.issues.map(entry => choiceRank(entry.sourceChoices[0].id, entry.id,
-        entry.id === "international" ? { sameEvent: false } : {})), selections: { ...copies([selection()]), international: null } }));
+        entry.id === "international" ? { sameEvent: false } : {})), selections: { ...copies([selection(), selection("generic")]), international: null } }));
     });
     const result = await selectCartoonNews(day, now);
     const schema = sent(1).text.format.schema.properties.selections;
     expect(schema.type).toBe("object");
     expect(schema.additionalProperties).toBe(false);
-    expect(new Set(schema.required)).toEqual(new Set(["transport", "international"]));
-    expect(Object.keys(schema.properties).sort()).toEqual(["international", "transport"]);
+    expect(new Set(schema.required)).toEqual(new Set(["transport", "international", "generic"]));
+    expect(Object.keys(schema.properties).sort()).toEqual(["generic", "international", "transport"]);
     for (const field of Object.values(schema.properties) as { anyOf: { type: string; required?: string[]; properties?: object; additionalProperties?: boolean }[] }[]) {
       expect(field.anyOf).toContainEqual({ type: "null" });
       const copySchema = field.anyOf.find(option => option.type === "object")!;
@@ -771,7 +855,8 @@ describe("daily cartoon candidate discovery and editorial ranking", () => {
       ranking: [rank("other", other), rank()], selection: selection(),
     });
     const result = await selectCartoonNews(day, now);
-    expect(result.audit.eligibleIssues.map(issue => issue.id)).toEqual(["transport"]);
+    expect(result.audit.eligibleIssues.map(issue => issue.id)).toEqual(["transport", "other"]);
+    expect(result.audit).toMatchObject({ selectedIssueId: "transport", selectionMethod: "broadcast_lead" });
     expect(result.selection?.sources.map(source => source.url)).toEqual(urls);
     const comparisonOnly = input(1).issues.find((issue: { id: string }) => issue.id === "other");
     expect(comparisonOnly.officialBroadcastHeadlines).toEqual([]);
@@ -826,34 +911,39 @@ describe("daily cartoon candidate discovery and editorial ranking", () => {
     { status: "unavailable", url: mbcUrl, reason: "fetch-unavailable" },
     evidence(mbcUrl, bodies[2], { publishedAt: "2026-11-24T01:00:00Z" }),
     evidence(mbcUrl, bodies[2], { modifiedAt: "2026-11-25T10:00:01Z" }),
-  ])("every available first report must pass direct same-day verification: %j", async faulty => {
+  ])("an unreadable, wrong-day or late-updated first report cannot block the other verified first report: %j", async faulty => {
     const other = [mbcUrl, "https://www.khan.co.kr/article/202611250002001"];
     headlineMock.mockResolvedValue([broadcast(), broadcast(mbcUrl)]);
     articles.push(faulty as ArticleInspection, evidence(other[1], bodies[3]));
-    fetchMock.mockResolvedValueOnce(Response.json(discovery([issue(), issue("other", other)], [...urls, ...other])));
+    respond(discovery([issue()], urls));
     const result = await selectCartoonNews(day, now);
-    expect(result).toMatchObject({ selection: null, audit: { abstentionReason: "unverified_broadcast_lead" } });
+    expect(result).toMatchObject({ audit: { abstentionReason: null, selectionMethod: "available_lead", selectedIssueId: "transport" } });
     const reason = faulty.status !== "verified" ? "fetch-unavailable" : "publishedAt" in faulty && faulty.publishedAt === "2026-11-24T01:00:00Z"
       ? "not_same_day_broadcast_lead" : "outside_cutoff_or_background_window";
     expect(result.audit.rejected).toContainEqual({ url: mbcUrl, reason });
-    expect(fetchMock).not.toHaveBeenCalled();
+    expect(result.selection?.sources.map(source => source.url)).toEqual(urls);
+    expect(input(0).requiredLeads.map((lead: { url: string }) => lead.url)).toEqual([urls[0]]);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
-  test("a historical November 22 lead updated after that day's cutoff abstains before any paid search", async () => {
+  test("a historical November 22 lead updated after cutoff is rejected before fallback discovery", async () => {
     const historicalDay = "2026-11-22";
     headlineMock.mockResolvedValue([{ ...broadcast(), prominence: { ...broadcast().prominence, editionDate: historicalDay } }]);
     articles = [evidence(urls[0], bodies[0], { publishedAt: "2026-11-22T11:00:00.000Z", modifiedAt: "2026-11-23T01:00:00.000Z" })];
+    fetchMock.mockResolvedValueOnce(Response.json(discovery([], [])));
     const result = await selectCartoonNews(historicalDay, now);
     expect(result).toMatchObject({ selection: null, audit: { cutoff: "2026-11-22T14:59:59.999Z", discoveredIssues: [],
-      abstentionReason: "unverified_broadcast_lead", rejected: [{ url: urls[0], reason: "outside_cutoff_or_background_window" }] } });
-    expect(fetchMock).not.toHaveBeenCalled(); expect(console.info).not.toHaveBeenCalled();
+      abstentionReason: "no_discovered_issues", rejected: [{ url: urls[0], reason: "outside_cutoff_or_background_window" }] } });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(input(0).requiredLeads).toEqual([]);
     expect(inspectedUrls()).toEqual([urls[0]]);
   });
-  test("a missing mandatory lead inspection has an explicit abstention reason and no paid call", async () => {
+  test("a missing lead inspection stays auditable while the available lead can still be selected", async () => {
     headlineMock.mockResolvedValue([broadcast(), broadcast(mbcUrl)]);
+    respond();
     const result = await selectCartoonNews(day, now);
-    expect(result.audit).toMatchObject({ abstentionReason: "unverified_broadcast_lead",
+    expect(result.audit).toMatchObject({ abstentionReason: null, selectionMethod: "available_lead", selectedIssueId: "transport",
       rejected: [{ url: mbcUrl, reason: "missing_broadcast_lead_evidence" }] });
-    expect(fetchMock).not.toHaveBeenCalled(); expect(inspectedUrls()).toEqual([urls[0], mbcUrl]);
+    expect(fetchMock).toHaveBeenCalledTimes(2); expect(inspectedUrls()).toEqual([urls[0], mbcUrl, urls[1]]);
   });
   test("duplicate lead listings are fetched once and already verified leads need no second inspection", async () => {
     headlineMock.mockResolvedValue([broadcast(), broadcast(), broadcast(mbcUrl)]);
@@ -1043,8 +1133,8 @@ describe("daily cartoon candidate discovery and editorial ranking", () => {
     expect(await selectCartoonNews(day, now)).toMatchObject({ selection: null, audit: { discoveredIssues: [], eligibleIssues: [], selectedIssueId: null } });
     expect(inspectedUrls()).toEqual([urls[0]]); articles = urls.map(url => ({ status: "unavailable", url, reason: "fetch-unavailable" }));
     fetchMock.mockResolvedValueOnce(Response.json(discovery())); const result = await selectCartoonNews(day, now);
-    expect(result.selection).toBeNull(); expect(result.audit.rejected).toHaveLength(1); expect(result.audit.eligibleIssues).toEqual([]);
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(result.selection).toBeNull(); expect(result.audit.rejected.map(item => item.url)).toEqual(expect.arrayContaining(urls)); expect(result.audit.eligibleIssues).toEqual([]);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
   test("historical research uses the full KST day without current homepage observations", async () => {
     const later = new Date("2026-12-02T01:00:00Z"); vi.setSystemTime(later); respond();
@@ -1060,8 +1150,8 @@ describe("daily cartoon candidate discovery and editorial ranking", () => {
   ])("rejects lookahead, overly old background and inconsistent timestamps: %j", async dates => {
     articles[0] = evidence(urls[0], bodies[0], dates); fetchMock.mockResolvedValueOnce(Response.json(discovery()));
     const result = await selectCartoonNews(day, now);
-    expect(result.selection).toBeNull(); expect(result.audit.rejected[0]).toMatchObject({ reason: "outside_cutoff_or_background_window" }); expect(fetchMock).not.toHaveBeenCalled();
-    expect(inspectedUrls()).toEqual([urls[0]]);
+    expect(result.selection).toBeNull(); expect(result.audit.rejected[0]).toMatchObject({ reason: "outside_cutoff_or_background_window" }); expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(inspectedUrls()).toEqual(urls);
   });
   test("background is retained only alongside two independent same-day anchors", async () => {
     const backgroundUrl = "https://www.khan.co.kr/article/202611240001001", all = [...urls, backgroundUrl];
@@ -1153,7 +1243,8 @@ describe("daily cartoon candidate discovery and editorial ranking", () => {
       expect(inspected).not.toContain(eventUrls[2]);
     }
     expect(result.audit.discoveredIssues).toHaveLength(10);
-    expect(result.audit.eligibleIssues.map(event => event.id)).toEqual(["event_0"]);
+    expect(result.audit.eligibleIssues.map(event => event.id).sort()).toEqual(events.slice(0, 8).map(event => event.id).sort());
+    expect(result.audit.selectedIssueId).toBe("event_0");
   });
   test("both late-listed broadcast leads take priority within the initial 20-article cap", async () => {
     headlineMock.mockResolvedValue([broadcast(), broadcast(mbcUrl)]);
@@ -1171,7 +1262,8 @@ describe("daily cartoon candidate discovery and editorial ranking", () => {
     const result = await selectCartoonNews(day, now), inspected = inspectedUrls();
     expect(inspected).toHaveLength(20); expect(inspected.slice(0, 2)).toEqual([urls[0], mbcUrl]);
     expect(result.audit.comparisonIssues).toHaveLength(10);
-    expect(result.audit.eligibleIssues.map(event => event.id).sort()).toEqual(["event_8", "event_9"]);
+    expect(result.audit.eligibleIssues).toHaveLength(10);
+    expect(result.audit.selectedIssueId).toBe("event_8");
     expect(result.selection?.sources[0]).toMatchObject({ url: urls[0], prominence: broadcast().prominence });
   });
   test.each(["unknown", "duplicate", "missing"])("rejects %s ranking IDs", async kind => {
