@@ -78,8 +78,16 @@ export type ArticleEvidence = {
   publishedAt: string; modifiedAt: string | null; byline: string | null; origin: string; fetchedAt: string;
   bodyTruncated?: boolean;
 };
+const networkCodes = ["ENOTFOUND", "EAI_AGAIN", "ECONNRESET", "ECONNREFUSED", "ETIMEDOUT", "UND_ERR_CONNECT_TIMEOUT",
+  "UND_ERR_HEADERS_TIMEOUT", "UND_ERR_BODY_TIMEOUT", "UND_ERR_SOCKET", "CERT_HAS_EXPIRED", "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+  "DEPTH_ZERO_SELF_SIGNED_CERT", "ERR_TLS_CERT_ALTNAME_INVALID"] as const;
+export type ArticleFetchDiagnostic = {
+  code: "deadline" | "timeout" | "http_status" | "redirect" | "content_type" | "declared_size" | "stream_size" | "missing_body" | "network" | "stream_read";
+  phase: "request" | "headers" | "body"; httpStatus?: number; durationMs: number; bytesRead?: number;
+  networkCode?: typeof networkCodes[number];
+};
 export type ArticleInspection = ({ status: "verified" } & ArticleEvidence) |
-  { status: "invalid" | "unavailable"; url: string; reason: string };
+  { status: "invalid" | "unavailable"; url: string; reason: string; fetchDiagnostic?: ArticleFetchDiagnostic };
 export type HomepageSignal = {
   domain: string; status: "observed" | "unavailable" | "historical";
   observedAt: string | null; linkedUrls: string[];
@@ -261,28 +269,63 @@ function extractArticle(html: string, article: NonNullable<ReturnType<typeof nor
     bodyTruncated: body.length > MAX_BODY_CHARS, origin: wireOrigin(byline ?? "", body, article.domain) };
 }
 
+class ArticleFetchFailure extends Error {
+  constructor(readonly diagnostic: ArticleFetchDiagnostic) { super(diagnostic.code); }
+}
+
 async function fetchHtml(url: string, deadline: number, maxBytes = MAX_HTML_BYTES): Promise<string> {
-  const remaining = Math.min(REQUEST_TIMEOUT, deadline - Date.now());
-  if (remaining <= 0) throw new Error("deadline");
-  const response = await fetch(url, { cache: "no-store", redirect: "error", signal: AbortSignal.timeout(remaining),
-    headers: { Accept: "text/html,application/xhtml+xml" } });
-  if (!response.ok || response.redirected || !/^(?:text\/html|application\/xhtml\+xml)(?:;|$)/i.test(response.headers.get("content-type") ?? "")) throw new Error("response");
-  const declared = Number(response.headers.get("content-length"));
-  if (Number.isFinite(declared) && declared > maxBytes) { await response.body?.cancel(); throw new Error("size"); }
-  if (!response.body) throw new Error("body");
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let bytes = 0, html = "";
+  const started = Date.now();
+  let phase: ArticleFetchDiagnostic["phase"] = "request", httpStatus: number | undefined, bytes = 0;
+  const failure = (code: ArticleFetchDiagnostic["code"], networkCode?: ArticleFetchDiagnostic["networkCode"]) => new ArticleFetchFailure({
+    code, phase, durationMs: Math.min(60_000, Math.max(0, Date.now() - started)),
+    ...(httpStatus !== undefined ? { httpStatus } : {}), ...(phase === "body" ? { bytesRead: Math.min(bytes, maxBytes + 1) } : {}),
+    ...(networkCode ? { networkCode } : {}),
+  });
   try {
-    while (true) {
-      const chunk = await reader.read();
-      if (chunk.done) break;
-      bytes += chunk.value.byteLength;
-      if (bytes > maxBytes || Date.now() > deadline) { await reader.cancel(); throw new Error("size-or-deadline"); }
-      html += decoder.decode(chunk.value, { stream: true });
-    }
-    return html + decoder.decode();
-  } finally { reader.releaseLock(); }
+    const remaining = Math.min(REQUEST_TIMEOUT, deadline - started);
+    if (!Number.isFinite(remaining) || remaining <= 0) throw failure("deadline");
+    const response = await fetch(url, { cache: "no-store", redirect: "error", signal: AbortSignal.timeout(remaining),
+      headers: { Accept: "text/html,application/xhtml+xml" } });
+    phase = "headers";
+    if (Number.isInteger(response.status) && response.status >= 100 && response.status <= 599) httpStatus = response.status;
+    const rejectResponse = (code: ArticleFetchDiagnostic["code"]): never => {
+      // Rejected content is never read; cleanup must not delay or replace the original failure.
+      try { void response.body?.cancel().catch(() => {}); } catch { /* Best-effort transport cleanup. */ }
+      throw failure(code);
+    };
+    if (response.redirected || (response.status >= 300 && response.status < 400)) rejectResponse("redirect");
+    if (!response.ok) rejectResponse("http_status");
+    if (!/^(?:text\/html|application\/xhtml\+xml)(?:;|$)/i.test(response.headers.get("content-type") ?? "")) rejectResponse("content_type");
+    const declared = Number(response.headers.get("content-length"));
+    if (Number.isFinite(declared) && declared > maxBytes) rejectResponse("declared_size");
+    if (!response.body) throw failure("missing_body");
+    phase = "body";
+    const reader = response.body.getReader(), decoder = new TextDecoder();
+    let html = "";
+    try {
+      while (true) {
+        const chunk = await reader.read();
+        if (chunk.done) break;
+        bytes += chunk.value.byteLength;
+        if (bytes > maxBytes || Date.now() > deadline) {
+          try { void reader.cancel().catch(() => {}); } catch { /* Best-effort transport cleanup. */ }
+          throw failure(bytes > maxBytes ? "stream_size" : "deadline");
+        }
+        html += decoder.decode(chunk.value, { stream: true });
+      }
+      return html + decoder.decode();
+    } finally { reader.releaseLock(); }
+  } catch (error) {
+    if (error instanceof ArticleFetchFailure) throw error;
+    const detail = object(error), cause = object(detail?.cause);
+    const networkCode = networkCodes.find(code => code === cause?.code || code === detail?.code);
+    if (Date.now() >= deadline) throw failure("deadline", networkCode);
+    if (detail?.name === "TimeoutError" || detail?.name === "AbortError" || networkCode === "ETIMEDOUT" || networkCode?.includes("TIMEOUT")) throw failure("timeout", networkCode);
+    // Native fetch rejects redirects before exposing the response. Match only this known fixed marker;
+    // never retain arbitrary Error.message/cause strings, response bodies, headers or destination URLs.
+    if (phase === "request" && cause?.message === "unexpected redirect") throw failure("redirect");
+    throw failure(phase === "body" ? "stream_read" : "network", networkCode);
+  }
 }
 async function boundedMap<T, U>(values: T[], run: (value: T) => Promise<U>): Promise<U[]> {
   const results = new Array<U>(values.length);
@@ -303,7 +346,11 @@ export async function inspectNewsArticles(urls: string[], options: { deadline: n
       const evidence = extractArticle(await fetchHtml(article.url, options.deadline), article);
       return evidence ? { status: "verified", ...evidence, fetchedAt: new Date().toISOString() }
         : { status: "unavailable", url: article.url, reason: "article-metadata-or-body" };
-    } catch { return { status: "unavailable", url: article.url, reason: "fetch-unavailable" }; }
+    } catch (error) {
+      const fetchDiagnostic = error instanceof ArticleFetchFailure ? error.diagnostic : undefined;
+      if (fetchDiagnostic) console.warn("[cartoon-evidence] article fetch failed", { domain: article.domain, ...fetchDiagnostic });
+      return { status: "unavailable", url: article.url, reason: "fetch-unavailable", ...(fetchDiagnostic ? { fetchDiagnostic } : {}) };
+    }
   });
 }
 

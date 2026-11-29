@@ -111,7 +111,7 @@ export async function processDailyCartoon(date = seoulDate(), retryUnavailable =
     if (!prompt) {
       let selection = savedSelection(job);
       if (!selection) {
-        const result = await selectCartoonNews(job.cartoon_date, new Date(), deadline);
+        const result = await selectCartoonNews(job.cartoon_date, new Date(), deadline, retryUnavailable ? job.selection_audit : undefined);
         selection = result.selection;
         if (!selection) {
           const unavailable = await update({ status: "unavailable", selection_audit: result.audit, completed_at: new Date().toISOString(),

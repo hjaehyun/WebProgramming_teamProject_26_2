@@ -125,7 +125,7 @@ describe("shared cartoon worker and fenced persistence", () => {
     const f = fixture();
     expect(await processDailyCartoon(date)).toEqual({ processed: true, status: "ready" });
     expect(f.db.rpc).toHaveBeenCalledWith("claim_daily_cartoon", { p_date: date });
-    expect(dependencies.selectCartoonNews).toHaveBeenCalledWith(date, now, now.getTime() + 100_000);
+    expect(dependencies.selectCartoonNews).toHaveBeenCalledWith(date, now, now.getTime() + 100_000, undefined);
     expect(dependencies.planCartoonNews).toHaveBeenCalledWith(news, now.getTime() + 100_000);
     expect(dependencies.illustrate).toHaveBeenCalledWith(plan.imagePrompt);
     expect(f.row).toMatchObject({ status: "ready", stage: "drawing", headline: news.headline, sources: news.sources,
@@ -158,7 +158,24 @@ describe("shared cartoon worker and fenced persistence", () => {
     const f = fixture();
     expect(await processDailyCartoon(date, true)).toEqual({ processed: true, status: "ready" });
     expect(f.db.rpc).toHaveBeenCalledWith("claim_daily_cartoon", { p_date: date, p_retry_unavailable: true });
-    expect(dependencies.selectCartoonNews).toHaveBeenCalledWith(date, now, now.getTime() + 100_000);
+    expect(dependencies.selectCartoonNews).toHaveBeenCalledWith(date, now, now.getTime() + 100_000, undefined);
+  });
+
+  test("an explicit unavailable retry passes only its claimed private audit to the bounded news retry", async () => {
+    const f = fixture();
+    const previous = { ...audit, selectedIssueId: null, abstentionReason: "incomplete_priority_lead_evidence",
+      rejected: [{ url: news.sources[0].url, reason: "fetch-unavailable" }] };
+    Object.assign(f.row, { attempts: 2, selection_audit: previous });
+    expect(await processDailyCartoon(date, true)).toEqual({ processed: true, status: "ready" });
+    expect(dependencies.selectCartoonNews).toHaveBeenCalledWith(date, now, now.getTime() + 100_000, previous);
+    expect(f.row.selection_audit).toEqual(audit);
+  });
+
+  test("an automatic worker does not turn a stored unavailable audit into retry URL input", async () => {
+    const f = fixture();
+    f.row.selection_audit = { ...audit, selectedIssueId: null, abstentionReason: "insufficient_priority_lead_evidence" };
+    expect(await processDailyCartoon(date)).toEqual({ processed: true, status: "ready" });
+    expect(dependencies.selectCartoonNews).toHaveBeenCalledWith(date, now, now.getTime() + 100_000, undefined);
   });
 
   test("resuming a saved prompt does not repeat news selection", async () => {

@@ -18,7 +18,7 @@ const news1Hydration = (changes: Record<string, unknown> = {}, pageChanges: Reco
     ai_summary: "AI_SUMMARY_EXCLUDED", related_array: [{ content: body }], ...changes,
   }, ...pageChanges } } })}</script>`;
 const news1Shell = () => `${html({ ...article, url: news1Url, articleBody: undefined })}<div id="articleBodyContent" itemProp="articleBody"><figure><figcaption>${body}</figcaption></figure></div>`;
-beforeEach(() => { vi.stubGlobal("fetch", fetchMock); });
+beforeEach(() => { vi.stubGlobal("fetch", fetchMock); vi.spyOn(console, "warn").mockImplementation(() => {}); });
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); fetchMock.mockReset(); });
 
 describe("direct article evidence", () => {
@@ -270,8 +270,99 @@ describe("direct article evidence", () => {
   });
 
   test("an exhausted shared deadline performs no network request", async () => {
-    expect((await inspectNewsArticles([urls[0]], { deadline: Date.now() - 1 }))[0].status).toBe("unavailable");
+    expect((await inspectNewsArticles([urls[0]], { deadline: Date.now() - 1 }))[0]).toMatchObject({ status: "unavailable",
+      reason: "fetch-unavailable", fetchDiagnostic: { code: "deadline", phase: "request" } });
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    { kind: "http_status", status: 403 }, { kind: "redirect", status: 302 },
+    { kind: "content_type", status: 200 }, { kind: "declared_size", status: 200 }, { kind: "missing_body", status: 200 },
+  ])("retains bounded $kind diagnostics without error-page bodies, headers or redirect targets", async ({ kind, status }) => {
+    const value = kind === "redirect" ? Response.redirect("https://private.example/SECRET_REDIRECT")
+      : kind === "missing_body" ? new Response(null, { headers: { "content-type": "text/html" } })
+        : new Response("PRIVATE_RESPONSE_BODY", { status, headers: { "content-type": kind === "content_type" ? "application/json; PRIVATE_HEADER" : "text/html",
+          ...(kind === "declared_size" ? { "content-length": "999999999" } : {}), "set-cookie": "PRIVATE_COOKIE" } });
+    fetchMock.mockResolvedValueOnce(value);
+    const [result] = await inspectNewsArticles([urls[0]], options());
+    expect(result).toMatchObject({ status: "unavailable", reason: "fetch-unavailable",
+      fetchDiagnostic: { code: kind, phase: "headers", httpStatus: status, durationMs: expect.any(Number) } });
+    expect(console.warn).toHaveBeenCalledExactlyOnceWith("[cartoon-evidence] article fetch failed", {
+      domain: "yna.co.kr", code: kind, phase: "headers", httpStatus: status, durationMs: expect.any(Number),
+    });
+    expect(JSON.stringify([result, vi.mocked(console.warn).mock.calls])).not.toMatch(/PRIVATE_|SECRET_|private\.example/);
+    expect(fetchMock).toHaveBeenCalledExactlyOnceWith(urls[0], expect.objectContaining({ redirect: "error" }));
+  });
+
+  test.each([
+    { name: "TimeoutError", cause: { message: "PRIVATE_TIMEOUT" }, code: "timeout", networkCode: undefined },
+    { name: "AbortError", cause: { message: "PRIVATE_ABORT" }, code: "timeout", networkCode: undefined },
+    { name: "TypeError", cause: { code: "ENOTFOUND", message: "PRIVATE_DNS" }, code: "network", networkCode: "ENOTFOUND" },
+    { name: "TypeError", cause: { code: "ETIMEDOUT" }, code: "timeout", networkCode: "ETIMEDOUT" },
+    { name: "TypeError", cause: { code: "UND_ERR_CONNECT_TIMEOUT" }, code: "timeout", networkCode: "UND_ERR_CONNECT_TIMEOUT" },
+    { name: "TypeError", cause: { message: "unexpected redirect" }, code: "redirect", networkCode: undefined },
+    { name: "TypeError", cause: { code: "PRIVATE_UNTRUSTED_CODE", message: "PRIVATE_ERROR" }, code: "network", networkCode: undefined },
+  ])("classifies native fetch $name/$code while retaining only allowed network codes", async ({ name, cause, code, networkCode }) => {
+    fetchMock.mockRejectedValueOnce(Object.assign(new Error("PRIVATE_TOP_MESSAGE"), { name, cause }));
+    const [result] = await inspectNewsArticles([urls[0]], options());
+    expect(result).toMatchObject({ status: "unavailable", reason: "fetch-unavailable", fetchDiagnostic: { code, phase: "request" } });
+    if (result.status !== "verified") {
+      expect(result.fetchDiagnostic?.networkCode).toBe(networkCode);
+      expect(result.fetchDiagnostic?.httpStatus).toBeUndefined();
+    }
+    expect(JSON.stringify([result, vi.mocked(console.warn).mock.calls])).not.toContain("PRIVATE_");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  test("shared deadline exhaustion is distinct from the per-request timeout", async () => {
+    const started = Date.now(), clock = vi.spyOn(Date, "now").mockReturnValue(started);
+    fetchMock.mockImplementationOnce(async () => {
+      clock.mockReturnValue(started + 1000);
+      throw Object.assign(new Error("PRIVATE_DEADLINE"), { name: "TimeoutError" });
+    });
+    expect((await inspectNewsArticles([urls[0]], { deadline: started + 1000 }))[0]).toMatchObject({ status: "unavailable",
+      fetchDiagnostic: { code: "deadline", phase: "request", durationMs: 1000 } });
+  });
+
+  test("distinguishes failed body reads from HTTP failures and caps reported byte counts", async () => {
+    const readerError = Object.assign(new Error("PRIVATE_STREAM_ERROR"), { cause: { code: "ECONNRESET" } });
+    fetchMock.mockResolvedValueOnce(new Response(new ReadableStream({ start(controller) { controller.error(readerError); } }), { headers: { "content-type": "text/html" } }));
+    expect((await inspectNewsArticles([urls[0]], options()))[0]).toMatchObject({ status: "unavailable", fetchDiagnostic: {
+      code: "stream_read", phase: "body", httpStatus: 200, bytesRead: 0, networkCode: "ECONNRESET",
+    } });
+    fetchMock.mockResolvedValueOnce(response("x".repeat(1_100_000)));
+    expect((await inspectNewsArticles([urls[0]], options()))[0]).toMatchObject({ status: "unavailable", fetchDiagnostic: {
+      code: "stream_size", phase: "body", httpStatus: 200, bytesRead: 1_000_001,
+    } });
+    expect(JSON.stringify(vi.mocked(console.warn).mock.calls)).not.toContain("PRIVATE_STREAM_ERROR");
+  });
+
+  test("diagnostics do not turn a fetched but unverified article into accepted evidence", async () => {
+    fetchMock.mockResolvedValueOnce(response(html({ ...article, articleBody: undefined })));
+    expect((await inspectNewsArticles([urls[0]], options()))[0]).toEqual({ status: "unavailable", url: urls[0], reason: "article-metadata-or-body" });
+    expect(console.warn).not.toHaveBeenCalled();
+  });
+
+  test.each(["http_status", "redirect", "content_type", "declared_size", "stream_size"])(
+    "%s rejects and cancels unread or oversized content without awaiting stuck cleanup", async code => {
+      const cancel = vi.fn(() => new Promise<void>(() => {}));
+      const stream = new ReadableStream<Uint8Array>({ start(controller) {
+        controller.enqueue(code === "stream_size" ? new Uint8Array(1_000_001) : new TextEncoder().encode("PRIVATE_REJECTED_BODY"));
+      }, cancel });
+      fetchMock.mockResolvedValueOnce(new Response(stream, { status: code === "http_status" ? 403 : code === "redirect" ? 307 : 200,
+        headers: { "content-type": code === "content_type" ? "application/json" : "text/html",
+          ...(code === "declared_size" ? { "content-length": "1000001" } : {}) } }));
+      expect((await inspectNewsArticles([urls[0]], options()))[0]).toMatchObject({ status: "unavailable", fetchDiagnostic: { code } });
+      expect(cancel).toHaveBeenCalledTimes(1);
+      expect(JSON.stringify(vi.mocked(console.warn).mock.calls)).not.toContain("PRIVATE_REJECTED_BODY");
+    }, 1000,
+  );
+
+  test("a cleanup rejection cannot overwrite a known HTTP failure or leak its message", async () => {
+    fetchMock.mockResolvedValueOnce(new Response(new ReadableStream({ cancel() { return Promise.reject(new Error("PRIVATE_CANCEL_FAILURE")); } }), { status: 403 }));
+    expect((await inspectNewsArticles([urls[0]], options()))[0]).toMatchObject({ status: "unavailable", fetchDiagnostic: { code: "http_status", httpStatus: 403 } });
+    await Promise.resolve();
+    expect(JSON.stringify(vi.mocked(console.warn).mock.calls)).not.toContain("PRIVATE_CANCEL_FAILURE");
   });
 
   test("caps the fetch timeout, total articles, and concurrency", async () => {
