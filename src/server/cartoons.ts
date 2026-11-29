@@ -3,13 +3,36 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { aiConfigured, illustrate } from "./core/ai";
 import { dateSchema, seoulDate } from "./core/domain";
 import { adminClient } from "./core/supabase/server";
-import { selectCartoonNews } from "./cartoon-news";
+import { planCartoonNews, selectCartoonNews, type CartoonSelection } from "./cartoon-news";
 
 export const CARTOON_BUCKET = "news-cartoons";
 const LEASE_MS = 10 * 60_000;
 const RETRY_MS = 15 * 60_000;
-const columns = "cartoon_date,status,stage,headline,summary,selection_reason,caption,sources,image_path,selected_at,completed_at,error_message,attempts,retry_after,claimed_at";
+const NEWS_BUDGET_MS = 100_000;
+const columns = "cartoon_date,status,stage,headline,summary,selection_reason,caption,sources,image_path,selected_at,selection_audit,completed_at,error_message,attempts,retry_after,claimed_at";
 type Row = Record<string, any>;
+
+/** Only this timestamp leaves the private audit; legacy editions retain their original coverage window. */
+function coverageCutoff(row: Row, date: string): string | null {
+  const start = Date.parse(`${date}T00:00:00+09:00`), end = Date.parse(`${date}T23:59:59.999+09:00`);
+  const selected = typeof row.selected_at === "string" ? Date.parse(row.selected_at) : NaN;
+  const audit = row.selection_audit;
+  const recorded = audit?.version === "2" && audit?.date === date && typeof audit.cutoff === "string" ? Date.parse(audit.cutoff) : NaN;
+  if (Number.isFinite(recorded) && recorded >= start && recorded <= end && recorded <= selected) return new Date(recorded).toISOString();
+  return Number.isFinite(selected) && selected >= start ? new Date(Math.min(selected, end)).toISOString() : null;
+}
+
+/** A committed editorial choice survives a later planning error, without a new paid search. */
+function savedSelection(row: Row): CartoonSelection | null {
+  const cutoff = coverageCutoff(row, row.cartoon_date);
+  if (!cutoff || row.selection_audit?.version !== "2" || row.selection_audit?.date !== row.cartoon_date
+    || typeof row.selection_audit?.selectedIssueId !== "string" || !row.selection_audit.selectedIssueId
+    || ![row.headline, row.summary, row.selection_reason].every(value => typeof value === "string" && value.trim())
+    || !Array.isArray(row.sources) || row.sources.length < 2 || row.sources.length > 4
+    || !row.sources.every((source: Row) => source && [source.title, source.url, source.publisher, source.publishedAt].every(value => typeof value === "string" && value))) return null;
+  return { headline: row.headline, summary: row.summary, selectionReason: row.selection_reason,
+    sources: row.sources, selectedAt: row.selected_at, cutoff };
+}
 
 export function cartoonsEnabled() {
   return process.env.DAILY_CARTOON_ENABLED !== "false" && aiConfigured();
@@ -52,7 +75,7 @@ export async function cartoonPayload(db: SupabaseClient, date: string, now = new
       headline: row.headline, summary: row.summary, selectionReason: row.selection_reason,
       caption: row.caption, sources: row.sources ?? [], imageUrl,
       imageError: Boolean(row.status === "ready" && row.image_path && !imageUrl),
-      selectedAt: row.selected_at, completedAt: row.completed_at, retryAt: row.attempts < 3 ? row.retry_after : null,
+      selectedAt: row.selected_at, cutoff: coverageCutoff(row, date), completedAt: row.completed_at, retryAt: row.attempts < 3 ? row.retry_after : null,
       attempts: row.attempts, maxAttempts: 3,
       error: expired ? "이날의 만평 생성이 중단됐어요. 생성 시도 횟수를 모두 사용했어요." : row.error_message,
     } : null,
@@ -78,26 +101,38 @@ export async function processDailyCartoon(date = seoulDate(), retryUnavailable =
   const path = `${job.cartoon_date}/${job.claim_token}.png`;
   let uploaded = false;
   let phase = "searching";
+  // Discovery, evidence verification, ranking and planning share one budget; image generation has 180s.
+  const deadline = Date.now() + NEWS_BUDGET_MS;
   const update = (values: Row) => db.from("daily_cartoons").update(values)
     .eq("cartoon_date", job.cartoon_date).eq("claim_token", job.claim_token).eq("status", "processing")
     .select("cartoon_date").maybeSingle();
   try {
     let prompt = job.image_prompt;
     if (!prompt) {
-      const news = await selectCartoonNews(job.cartoon_date);
-      if (!news) {
-        const unavailable = await update({ status: "unavailable", completed_at: new Date().toISOString(),
-          retry_after: job.attempts < 3 ? new Date(Date.now() + RETRY_MS).toISOString() : null,
-          error_message: "선택한 날짜의 방송 선두 기사와 독립 매체의 보도를 충분히 확인하지 못했어요. 다른 기사로 대신 채우지 않았어요." });
-        if (unavailable.error) throw unavailable.error;
-        return { processed: true, status: unavailable.data ? "unavailable" : "superseded" };
+      let selection = savedSelection(job);
+      if (!selection) {
+        const result = await selectCartoonNews(job.cartoon_date, new Date(), deadline);
+        selection = result.selection;
+        if (!selection) {
+          const unavailable = await update({ status: "unavailable", selection_audit: result.audit, completed_at: new Date().toISOString(),
+            retry_after: job.attempts < 3 ? new Date(Date.now() + RETRY_MS).toISOString() : null,
+            error_message: "선택한 날짜의 방송 선두 기사와 독립 매체의 보도를 충분히 확인하지 못했어요. 다른 기사로 대신 채우지 않았어요." });
+          if (unavailable.error) throw unavailable.error;
+          return { processed: true, status: unavailable.data ? "unavailable" : "superseded" };
+        }
+        const selected = await update({ headline: selection.headline, summary: selection.summary,
+          selection_reason: selection.selectionReason, sources: selection.sources, selected_at: selection.selectedAt,
+          selection_audit: result.audit, caption: null, image_prompt: null, stage: "searching" });
+        if (selected.error) throw selected.error;
+        if (!selected.data) return { processed: true, status: "superseded" };
       }
-      const saved = await update({ headline: news.headline, summary: news.summary,
-        selection_reason: news.selectionReason, caption: news.caption, sources: news.sources,
-        selected_at: news.selectedAt, image_prompt: news.imagePrompt, stage: "drawing" });
+      phase = "planning";
+      if (Date.now() >= deadline) throw new Error("News deadline exhausted");
+      const plan = await planCartoonNews(selection, deadline);
+      const saved = await update({ caption: plan.caption, image_prompt: plan.imagePrompt, stage: "drawing" });
       if (saved.error) throw saved.error;
       if (!saved.data) return { processed: true, status: "superseded" };
-      prompt = news.imagePrompt;
+      prompt = plan.imagePrompt;
     }
     phase = "drawing";
     const png = await illustrate(prompt);

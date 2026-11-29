@@ -5,10 +5,12 @@ const eslintConfig = [
   {
     ignores: [
       "node_modules/**",
+      ".npm-cache/**",
       ".next/**",
       "out/**",
       "build/**",
       "output/**",
+      "tmp/**",
       "next-env.d.ts",
     ],
   },

@@ -2,6 +2,7 @@
 .git
 .next
 node_modules
+.npm-cache
 # A leading "/" keeps these to the repo root. Without it, "supabase" also matched
 # src/server/core/supabase/ and the build could not find ./core/supabase/server.
 /output

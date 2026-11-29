@@ -10,6 +10,8 @@ const id = (n: number) => `00000000-0000-4000-8000-${String(100 + n).padStart(12
 type Row = Record<string, any>;
 let db: PGlite;
 let today: string, yesterday: string;
+const legacyCartoonDate = "2026-11-01";
+let legacyCartoonBefore: Row;
 
 async function asUser(user = alice) {
   await db.exec("reset role");
@@ -66,8 +68,19 @@ beforeAll(async () => {
     create table vault.decrypted_secrets(name text,decrypted_secret text);
   `);
   for (const file of ["202611040001_initial", "20261111104704_team_frontend_integration", "20261112003000_entry_weather", "20261115090000_artwork_songs",
-    "20261120064000_edit_finished_days", "20261125090000_artwork_frames_anime", "20261125111300_past_day_drafts", "20261125121748_daily_connections",
-    "20261125144733_art_profile_personalization", "20261128090000_trash"]) {
+    "20261120064000_edit_finished_days", "20261125090000_artwork_frames_anime", "20261125103138_daily_editorial_cartoons",
+    "20261125111300_past_day_drafts", "20261125121748_daily_connections", "20261125125132_past_daily_cartoons",
+    "20261125144733_art_profile_personalization", "20261125165020_retry_unavailable_daily_cartoons", "20261128090000_trash",
+    "20261129171302_daily_cartoon_selection_audit"]) {
+    if (file === "20261128090000_trash") {
+      // A published edition predates both additions, so preservation is tested on real rows.
+      await db.query(`insert into public.daily_cartoons(cartoon_date,status,stage,headline,summary,selection_reason,caption,
+        image_prompt,sources,image_path,selected_at,completed_at,attempts)
+        values($1,'ready','drawing','Saved public edition','Saved summary','Saved reason','Saved caption',
+          'Saved image prompt','[{"url":"https://www.yna.co.kr/view/AKR20261101000000001"}]',
+          'saved/cartoon.png','2026-11-01T13:00:00Z','2026-11-01T13:01:00Z',2)`, [legacyCartoonDate]);
+      legacyCartoonBefore = (await db.query<{ row: Row }>("select to_jsonb(c) as row from public.daily_cartoons c where cartoon_date=$1", [legacyCartoonDate])).rows[0].row;
+    }
     await db.exec(await readFile(`supabase/migrations/${file}.sql`, "utf8"));
   }
   const days = (await db.query<Row>("select d::text as today,(d-1)::text as yesterday from (select (now() at time zone 'Asia/Seoul')::date d) s")).rows[0];
@@ -77,6 +90,7 @@ beforeAll(async () => {
 beforeEach(async () => {
   await asOwner();
   await db.exec("truncate auth.users cascade; truncate public.song_pool cascade");
+  await db.query("delete from public.daily_cartoons where cartoon_date <> $1", [legacyCartoonDate]);
   await db.query("insert into auth.users values($1),($2)", [alice, bob]);
   await db.exec("update public.profiles set ai_consent_at=now(),onboarded=true");
   await asUser();
@@ -254,5 +268,53 @@ describe("only the owner", () => {
     await save(1); await save(2); await remove(1);
     await sql("update public.profiles set deleting_at=now() where id=$1", [alice]);
     await expect(restore(id(1))).rejects.toThrow(/계정/);
+  });
+});
+
+describe("trash and private cartoon audits share the migrated database", () => {
+  test("the additive migrations and a restored diary bundle preserve a previously published edition", async () => {
+    const edition = () => sql("select to_jsonb(c) as row from public.daily_cartoons c where cartoon_date=$1", [legacyCartoonDate]);
+    expect(await edition()).toEqual([{ row: { ...legacyCartoonBefore, selection_audit: null } }]);
+    await save(1, "Private diary fragment");
+    const art = await ready(1);
+    const [pictureBefore] = await sql("select * from public.daily_artworks where id=$1", [art]);
+    expect(await remove(1)).toBe(art);
+    expect(await restore(art)).toEqual({ restored: "artwork", date: today });
+    expect(await sql("select * from public.daily_artworks where id=$1", [art])).toEqual([pictureBefore]);
+    expect(await sql("select content from public.entries where id=$1", [id(1)])).toEqual([{ content: "Private diary fragment" }]);
+    expect(await edition()).toEqual([{ row: { ...legacyCartoonBefore, selection_audit: null } }]);
+  });
+
+  test("owner-only trash remains isolated while public editions are readable and their audit stays worker-only", async () => {
+    const audit = { version: "2", date: today, cutoff: `${today}T22:00:00+09:00`, selectedIssueId: "public-news", ranking: [{ issueId: "public-news", reason: "Public impact" }] };
+    await asWorker();
+    await db.query("select * from public.enqueue_daily_cartoon($1::date)", [today]);
+    await db.query("select * from public.claim_daily_cartoon($1::date)", [today]);
+    await db.query("update public.daily_cartoons set status='ready',headline='Shared public news',selection_audit=$1::jsonb,completed_at=now() where cartoon_date=$2", [JSON.stringify(audit), today]);
+    const editionBefore = (await db.query("select to_jsonb(c) as row from public.daily_cartoons c where cartoon_date=$1", [today])).rows;
+
+    await asUser();
+    await save(1); const art = await ready(1); await remove(1);
+    await asUser(bob);
+    await save(2, "Bob's fragment"); await remove(2);
+    expect((await db.query("select id from public.trashed_entries")).rows).toEqual([{ id: id(2) }]);
+    expect((await db.query("select id from public.trashed_artworks")).rows).toEqual([]);
+    await expect(restore(art)).rejects.toThrow(/찾을 수 없어요/);
+    await expect(purge(art)).rejects.toThrow(/찾을 수 없어요/);
+    for (const user of [alice, bob]) {
+      await asUser(user);
+      expect((await db.query("select headline from public.daily_cartoons where cartoon_date=$1", [today])).rows).toEqual([{ headline: "Shared public news" }]);
+      await expect(db.query("select selection_audit from public.daily_cartoons")).rejects.toThrow(/permission denied/);
+      await expect(db.query("update public.daily_cartoons set selection_audit='{}'::jsonb")).rejects.toThrow(/permission denied/);
+    }
+    await db.exec("reset role; set role anon");
+    await expect(db.query("select selection_audit from public.daily_cartoons")).rejects.toThrow(/permission denied/);
+    await asUser();
+    expect(await restore(art)).toEqual({ restored: "artwork", date: today });
+    await asUser(bob);
+    expect((await db.query("select id from public.trashed_entries")).rows).toEqual([{ id: id(2) }]);
+    await asWorker();
+    expect((await db.query("select to_jsonb(c) as row from public.daily_cartoons c where cartoon_date=$1", [today])).rows).toEqual(editionBefore);
+    expect((await db.query<{ selection_audit: unknown }>("select selection_audit from public.daily_cartoons where cartoon_date=$1", [today])).rows[0].selection_audit).toEqual(audit);
   });
 });

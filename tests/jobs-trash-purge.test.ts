@@ -10,7 +10,7 @@ import { POST } from "../src/app/api/jobs/route";
 import { GET as dailyGet } from "../src/app/api/cartoon-jobs/route";
 
 describe("the daily cron, which runs even when no picture is waiting", () => {
-  test("purges all expired trash before the cartoon work, only when authorized", async () => {
+  test("purges all expired trash alongside the cartoon work, only when authorized", async () => {
     mocks.cartoonJob.mockResolvedValue(new Response("{}", { status: 200 })); mocks.purgeAllExpiredTrash.mockResolvedValue({ artworks: 0, entries: 0 });
     mocks.cronAuthorized.mockReturnValue(true);
     expect((await dailyGet(new Request("http://127.0.0.1:3001/api/cartoon-jobs"))).status).toBe(200);
@@ -18,6 +18,25 @@ describe("the daily cron, which runs even when no picture is waiting", () => {
     mocks.cronAuthorized.mockReturnValue(false);
     await dailyGet(new Request("http://127.0.0.1:3001/api/cartoon-jobs"));
     expect(mocks.purgeAllExpiredTrash).toHaveBeenCalledTimes(1); expect(mocks.cartoonJob).toHaveBeenCalledTimes(2);
+  });
+  test.each(["cartoon", "purge"])("starts the cartoon while cleanup is pending and waits for both when %s finishes first", async first => {
+    let finishPurge!: (value: { artworks: number; entries: number }) => void;
+    let finishCartoon!: (value: Response) => void;
+    mocks.purgeAllExpiredTrash.mockReturnValue(new Promise(resolve => { finishPurge = resolve; }));
+    mocks.cartoonJob.mockReturnValue(new Promise(resolve => { finishCartoon = resolve; }));
+    const response = new Response("cartoon result", { status: 202 });
+    let settled = false;
+    const running = dailyGet(new Request("http://127.0.0.1:3001/api/cartoon-jobs")).finally(() => { settled = true; });
+    expect(mocks.purgeAllExpiredTrash).toHaveBeenCalledTimes(1);
+    expect(mocks.cartoonJob).toHaveBeenCalledTimes(1);
+    if (first === "cartoon") finishCartoon(response);
+    else finishPurge({ artworks: 1, entries: 2 });
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    if (first === "cartoon") finishPurge({ artworks: 1, entries: 2 });
+    else finishCartoon(response);
+    expect(await running).toBe(response);
+    expect(settled).toBe(true);
   });
   test("a purge failure still runs the cartoon work", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});

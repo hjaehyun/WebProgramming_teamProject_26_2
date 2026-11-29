@@ -1,0 +1,10 @@
+{
+  "datasetId": "synthetic-editorial-examples-v1",
+  "synthetic": true,
+  "runs": [
+    { "version": "1", "date": "2026-11-20", "cutoff": "2026-11-20T10:00:00Z", "discoveredIssues": [{"id":"budget"},{"id":"routine"}], "eligibleIssues": [{"id":"budget"},{"id":"routine"}], "selectedIssueId": "routine", "costUsd": 0.02, "durationMs": 10000 },
+    { "version": "1", "date": "2026-11-21", "cutoff": "2026-11-21T10:00:00Z", "discoveredIssues": [{"id":"flood"},{"id":"budget"}], "eligibleIssues": [{"id":"flood"},{"id":"budget"}], "selectedIssueId": "budget", "costUsd": 0.02, "durationMs": 10000 },
+    { "version": "1", "date": "2026-11-22", "cutoff": "2026-11-22T10:00:00Z", "discoveredIssues": [{"id":"court"}], "eligibleIssues": [{"id":"court"}], "selectedIssueId": "court", "costUsd": 0.02, "durationMs": 10000 },
+    { "version": "1", "date": "2026-11-23", "cutoff": "2026-11-23T10:00:00Z", "discoveredIssues": [{"id":"rumor"}], "eligibleIssues": [], "selectedIssueId": null, "costUsd": 0.02, "durationMs": 10000 }
+  ]
+}

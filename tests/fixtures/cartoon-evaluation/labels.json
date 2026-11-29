@@ -1,0 +1,11 @@
+{
+  "datasetId": "synthetic-editorial-examples-v1",
+  "synthetic": true,
+  "description": "Fictional fixtures, not real news. Canonical IDs are human evaluation mappings, not automatically inferred event identities.",
+  "labels": [
+    { "date": "2026-11-20", "cutoff": "2026-11-20T19:00:00+09:00", "acceptableIssueIds": ["water-outage"], "importantIssueIds": ["water-outage", "budget"] },
+    { "date": "2026-11-21", "cutoff": "2026-11-21T19:00:00+09:00", "acceptableIssueIds": ["flood"], "importantIssueIds": ["flood", "budget"] },
+    { "date": "2026-11-22", "cutoff": "2026-11-22T19:00:00+09:00", "acceptableIssueIds": ["court"] },
+    { "date": "2026-11-23", "cutoff": "2026-11-23T19:00:00+09:00", "acceptableIssueIds": ["storm"] }
+  ]
+}

@@ -5,7 +5,7 @@ vi.mock("server-only", () => ({}));
 vi.mock("next/server", () => ({ after: mocks.after }));
 vi.mock("../src/server/core/supabase/server", () => mocks);
 vi.mock("../src/server/core/ai", () => ({ aiConfigured: mocks.aiConfigured, illustrate: vi.fn() }));
-vi.mock("../src/server/cartoon-news", () => ({ selectCartoonNews: vi.fn() }));
+vi.mock("../src/server/cartoon-news", () => ({ selectCartoonNews: vi.fn(), planCartoonNews: vi.fn() }));
 vi.mock("../src/server/cartoons", async importOriginal => {
   const actual = await importOriginal<typeof import("../src/server/cartoons")>();
   return { ...actual, enqueueCartoon: mocks.enqueue, processDailyCartoon: mocks.worker };
@@ -211,14 +211,32 @@ describe("cartoon public DTO", () => {
   test("returns only agreed fields and never reads private journal tables", async () => {
     f.setRow({ cartoon_date: date, status: "ready", stage: "drawing", headline: "뉴스", summary: "공개 요약", selection_reason: "선정 근거", caption: "해설", sources: newsSources(),
       image_path: `${date}/internal-token.png`, image_prompt: "INTERNAL_PROMPT", claim_token: "INTERNAL_CLAIM", claimed_at: now.toISOString(), attempts: 2,
-      selected_at: now.toISOString(), completed_at: now.toISOString(), error_message: null, entry_snapshot: "PRIVATE_JOURNAL", user_id: "PRIVATE_USER", created_at: "INTERNAL_CREATED_AT" });
+      selected_at: now.toISOString(), selection_audit: { version: "2", date, cutoff: now.toISOString(), ranking: "PRIVATE_RANKING" }, completed_at: now.toISOString(), error_message: null, entry_snapshot: "PRIVATE_JOURNAL", user_id: "PRIVATE_USER", created_at: "INTERNAL_CREATED_AT" });
     const response = await get(); expect(response.status).toBe(200); const payload = await response.json();
-    expect(Object.keys(payload.cartoon).sort()).toEqual(["date", "status", "stage", "headline", "summary", "selectionReason", "caption", "sources", "imageUrl", "imageError", "selectedAt", "completedAt", "error", "attempts", "maxAttempts"].sort());
-    expect(payload.cartoon).toMatchObject({ attempts: 2, maxAttempts: 3 });
+    expect(Object.keys(payload.cartoon).sort()).toEqual(["date", "status", "stage", "headline", "summary", "selectionReason", "caption", "sources", "imageUrl", "imageError", "selectedAt", "cutoff", "completedAt", "error", "attempts", "maxAttempts"].sort());
+    expect(payload.cartoon).toMatchObject({ attempts: 2, maxAttempts: 3, cutoff: now.toISOString() });
     const serialized = JSON.stringify(payload);
-    for (const privateValue of ["image_path", "image_prompt", "claim_token", "claimed_at", "entry_snapshot", "user_id", "INTERNAL_PROMPT", "INTERNAL_CLAIM", "PRIVATE_JOURNAL", "PRIVATE_USER", "INTERNAL_CREATED_AT"]) expect(serialized).not.toContain(privateValue);
+    for (const privateValue of ["image_path", "image_prompt", "claim_token", "claimed_at", "entry_snapshot", "user_id", "selection_audit", "PRIVATE_RANKING", "INTERNAL_PROMPT", "INTERNAL_CLAIM", "PRIVATE_JOURNAL", "PRIVATE_USER", "INTERNAL_CREATED_AT"]) expect(serialized).not.toContain(privateValue);
     expect(f.tables).toEqual(["daily_cartoons", "daily_cartoons"]);
     expect(f.sign).toHaveBeenCalledWith(`${date}/internal-token.png`, 3600);
+  });
+
+  test("legacy editions derive coverage from selection time capped at the edition's end", async () => {
+    f.setRow({ cartoon_date: date, status: "ready", selected_at: now.toISOString(), attempts: 1 });
+    expect((await cartoonPayload(f.admin as never, date, now)).cartoon?.cutoff).toBe(now.toISOString());
+    f.setRow({ cartoon_date: date, status: "ready", selected_at: "2026-12-01T00:00:00Z", attempts: 1 });
+    expect((await cartoonPayload(f.admin as never, date, now)).cartoon?.cutoff).toBe("2026-11-25T14:59:59.999Z");
+    f.setRow({ cartoon_date: date, status: "ready", selected_at: null, attempts: 1 });
+    expect((await cartoonPayload(f.admin as never, date, now)).cartoon?.cutoff).toBeNull();
+  });
+
+  test("audit cutoff is bounded to its edition and never leaks malformed private metadata", async () => {
+    for (const cutoff of ["invalid", "2026-11-24T20:00:00+09:00", "2026-11-25T23:59:59+09:00", "2026-11-26T00:00:00+09:00"]) {
+      f.setRow({ cartoon_date: date, status: "ready", selected_at: now.toISOString(), attempts: 1, selection_audit: { version: "2", date, cutoff, ranking: "PRIVATE_RANKING" } });
+      const response = await cartoonPayload(f.admin as never, date, now);
+      expect(response.cartoon?.cutoff).toBe(now.toISOString());
+      expect(JSON.stringify(response)).not.toContain("PRIVATE_RANKING");
+    }
   });
 
   test("a signing error is exposed as an image error, not a fake completed image", async () => {

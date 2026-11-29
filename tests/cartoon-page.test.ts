@@ -84,6 +84,22 @@ describe("past-date cartoon screen", () => {
     expect(html).not.toContain("오늘의 만평 준비하기");
   });
 
+  test("completed editions distinguish the news cutoff from the later selection time", () => {
+    const source = { title: "방송 첫 보도 원문", publisher: "SBS", url: "https://news.sbs.co.kr/news/endPage.do?news_id=N1000001",
+      prominence: { kind: "broadcast_running_order", program: "SBS 8뉴스", editionDate: date, rank: 1,
+        url: "https://news.sbs.co.kr/news/programMain.do?prog_cd=R1&broad_date=20261104" } };
+    setPayload(payload({ canRequest: false, cartoon: { date, status: "ready", headline: "대표 사건",
+      cutoff: "2026-11-04T14:59:59.999Z", selectedAt: "2026-11-25T13:01:00.000Z", sources: [source] } }));
+    const html = render();
+    expect(html).toContain('dateTime="2026-11-04T14:59:59.999Z"');
+    expect(html).toContain("보도 기준 ·");
+    expect(html).toContain("이 시각 이후의 소식은 포함하지 않아요.");
+    expect(html).toContain('dateTime="2026-11-25T13:01:00.000Z"');
+    expect(html).toContain("방송 선두 배치 확인");
+    expect(html).toContain("SBS 8뉴스 기사 목록 · 첫 번째 보도");
+    expect(html).not.toContain("Invalid Date");
+  });
+
   test("a past failure only exposes retry when the server cooldown permits it", () => {
     const cartoon = { date, status: "failed", error: "잠시 후 다시 확인해 주세요." };
     setPayload(payload({ cartoon, canRequest: false }));

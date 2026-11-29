@@ -16,6 +16,7 @@ let today: string;
 let past: string;
 const pastMigration = "supabase/migrations/20261125125132_past_daily_cartoons.sql";
 const retryMigration = "supabase/migrations/20261125165020_retry_unavailable_daily_cartoons.sql";
+const auditMigration = "supabase/migrations/20261129171302_daily_cartoon_selection_audit.sql";
 const publicColumns = "cartoon_date,status,stage,headline,summary,selection_reason,caption,sources,selected_at,completed_at,retry_after,error_message,created_at";
 const enqueue = (day?: string) => day === undefined ? db.query<Job>("select * from public.enqueue_daily_cartoon()")
   : db.query<Job>("select * from public.enqueue_daily_cartoon($1::date)", [day]);
@@ -40,6 +41,7 @@ beforeAll(async () => {
   await db.exec(await readFile("supabase/migrations/20261125103138_daily_editorial_cartoons.sql", "utf8"));
   await db.exec(await readFile(pastMigration, "utf8"));
   await db.exec(await readFile(retryMigration, "utf8"));
+  await db.exec(await readFile(auditMigration, "utf8"));
   today = (await db.query<{ day: string }>("select ((now() at time zone 'Asia/Seoul')::date)::text as day")).rows[0].day;
   past = (await db.query<{ day: string }>("select ((now() at time zone 'Asia/Seoul')::date - 30)::text as day")).rows[0].day;
 }, 30000);
@@ -226,12 +228,33 @@ describe("daily editorial cartoon database", () => {
     await db.exec("update public.daily_cartoons set headline='Public news',image_prompt='Internal prompt',image_path='private.png'");
     await db.exec("reset role; set role authenticated");
     expect((await db.query(`select ${publicColumns} from public.daily_cartoons`)).rows).toMatchObject([{ headline: "Public news" }]);
-    for (const columns of ["*", "claim_token", "claimed_at", "image_prompt", "image_path", "attempts"]) {
+    for (const columns of ["*", "claim_token", "claimed_at", "image_prompt", "image_path", "attempts", "selection_audit"]) {
       await expect(db.query(`select ${columns} from public.daily_cartoons`)).rejects.toThrow(/permission denied/);
     }
     for (const command of ["insert into public.daily_cartoons(cartoon_date) values(current_date)", "update public.daily_cartoons set headline='Changed'", "delete from public.daily_cartoons", "truncate public.daily_cartoons"]) {
       await expect(db.exec(command)).rejects.toThrow(/permission denied/);
     }
+  });
+
+  test("the worker persists bounded audit objects and preserves them when reclaiming a planning failure", async () => {
+    await enqueue(); await claim();
+    const audit = { version: "2", date: today, selectedIssueId: "event-1", cutoff: `${today}T19:00:00+09:00`, ranking: [{ issueId: "event-1", reason: "Public consequences" }] };
+    await db.query("update public.daily_cartoons set headline='Chosen event',selected_at=now(),selection_audit=$1::jsonb,status='failed',retry_after=now()-interval '1 second'", [JSON.stringify(audit)]);
+    const resumed = (await claim()).rows[0];
+    expect(resumed).toMatchObject({ status: "processing", stage: "searching", attempts: 2, image_prompt: null, selection_audit: audit, headline: "Chosen event" });
+    for (const value of [[], "text", 1, { oversized: "x".repeat(100000) }, { oversized: "한".repeat(34000) }]) {
+      await expect(db.query("update public.daily_cartoons set selection_audit=$1::jsonb", [JSON.stringify(value)])).rejects.toThrow(/selection_audit_check/);
+    }
+    expect((await db.query<{ selection_audit: unknown }>("select selection_audit from public.daily_cartoons")).rows[0].selection_audit).toEqual(audit);
+  });
+
+  test.each(["anon", "authenticated"])("%s cannot read or write an audit even though authenticated readers can read the edition", async role => {
+    await enqueue();
+    await db.exec("update public.daily_cartoons set headline='Public edition',selection_audit='{\"private\":true}'::jsonb");
+    await db.exec(`reset role; set role ${role}`);
+    await expect(db.query("select selection_audit from public.daily_cartoons")).rejects.toThrow(/permission denied/);
+    await expect(db.exec("update public.daily_cartoons set selection_audit='{}'::jsonb")).rejects.toThrow(/permission denied/);
+    if (role === "authenticated") expect((await db.query("select headline from public.daily_cartoons")).rows).toEqual([{ headline: "Public edition" }]);
   });
 
   test.each(["anon", "authenticated"])("%s cannot execute worker RPCs", async role => {

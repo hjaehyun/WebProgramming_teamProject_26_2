@@ -1,15 +1,20 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
-const dependencies = vi.hoisted(() => ({ adminClient: vi.fn(), aiConfigured: vi.fn(), illustrate: vi.fn(), selectCartoonNews: vi.fn() }));
+const dependencies = vi.hoisted(() => ({ adminClient: vi.fn(), aiConfigured: vi.fn(), illustrate: vi.fn(), selectCartoonNews: vi.fn(), planCartoonNews: vi.fn() }));
 vi.mock("server-only", () => ({}));
 vi.mock("../src/server/core/supabase/server", () => ({ adminClient: dependencies.adminClient }));
 vi.mock("../src/server/core/ai", () => ({ aiConfigured: dependencies.aiConfigured, illustrate: dependencies.illustrate }));
-vi.mock("../src/server/cartoon-news", () => ({ selectCartoonNews: dependencies.selectCartoonNews }));
+vi.mock("../src/server/cartoon-news", () => ({ selectCartoonNews: dependencies.selectCartoonNews, planCartoonNews: dependencies.planCartoonNews }));
 import { CARTOON_BUCKET, processDailyCartoon } from "../src/server/cartoons";
 
 const date = "2026-11-25";
 const now = new Date(`${date}T13:00:00Z`);
-const news = { headline: "공개 뉴스 제목", summary: "확인한 공개 뉴스의 요약", selectionReason: "여러 출처에서 확인한 소식", caption: "만평 해설", imagePrompt: "An editorial illustration", selectedAt: now.toISOString(), sources: [{ title: "출처 기사", url: "https://example.test/news", publishedAt: now.toISOString() }] };
+const news = { headline: "공개 뉴스 제목", summary: "확인한 공개 뉴스의 요약", selectionReason: "여러 출처에서 확인한 소식", selectedAt: now.toISOString(), cutoff: now.toISOString(), sources: [
+  { title: "출처 기사", publisher: "연합뉴스", url: "https://www.yna.co.kr/view/AKR20261125000100001", publishedAt: now.toISOString() },
+  { title: "확인 기사", publisher: "한겨레", url: "https://www.hani.co.kr/arti/society/society_general/1234567.html", publishedAt: now.toISOString() },
+] };
+const plan = { caption: "만평 해설", imagePrompt: "An editorial illustration" };
+const audit = { version: "2", date, cutoff: now.toISOString(), selectedAt: now.toISOString(), selectedIssueId: "issue-1", discoveredIssues: [{ id: "issue-1", title: "공개 사건" }], eligibleIssues: [{ id: "issue-1", title: "공개 사건" }], ranking: [], durationMs: 1000 };
 type Row = Record<string, unknown> & { cartoon_date: string; status: string; claim_token: string; image_path: string | null; image_prompt: string | null; attempts: number };
 type Options = {
   resumed?: boolean;
@@ -17,6 +22,8 @@ type Options = {
   finalWrite?: "lost-response" | "rejected" | "pending";
   stateReadFails?: boolean;
   failureResponseLost?: boolean;
+  selectionResponseLost?: boolean;
+  beforeSelection?: (row: Row) => void;
   beforeCheckpoint?: (row: Row) => void;
   beforeFailureWrite?: (row: Row, uploadedPath: string) => void;
 };
@@ -42,6 +49,7 @@ function fixture(options: Options = {}) {
         if (options.stateReadFails) return { data: null, error: new Error("Read unavailable") };
         return { data: matches() ? { ...row } : null, error: null };
       }
+      if (this.changes.selection_audit && this.changes.headline) options.beforeSelection?.(row);
       if (this.changes.stage === "drawing") options.beforeCheckpoint?.(row);
       if (this.changes.status === "ready") {
         if (options.finalWrite === "pending") delayedFinalWrite = apply;
@@ -52,6 +60,7 @@ function fixture(options: Options = {}) {
       } else {
         if (this.changes.status === "failed") options.beforeFailureWrite?.(row, uploadedPath);
         if (!apply()) return { data: null, error: null };
+        if (this.changes.selection_audit && this.changes.headline && options.selectionResponseLost) return { data: null, error: new Error("Selection response lost") };
         if (this.changes.status === "failed" && options.failureResponseLost) return { data: null, error: new Error("Failure response lost") };
       }
       return { data: { ...row }, error: null };
@@ -72,7 +81,8 @@ beforeEach(() => {
   vi.stubEnv("DAILY_CARTOON_ENABLED", "true");
   dependencies.aiConfigured.mockReturnValue(true);
   dependencies.illustrate.mockResolvedValue(Buffer.from("test PNG bytes"));
-  dependencies.selectCartoonNews.mockResolvedValue(news);
+  dependencies.selectCartoonNews.mockResolvedValue({ selection: news, audit });
+  dependencies.planCartoonNews.mockResolvedValue(plan);
   vi.spyOn(console, "info").mockImplementation(() => {});
   vi.spyOn(console, "warn").mockImplementation(() => {});
 });
@@ -97,21 +107,29 @@ describe("shared cartoon worker and fenced persistence", () => {
 
   test("broadcast prominence metadata is preserved at the news checkpoint", async () => {
     const f = fixture();
-    const sources = [{ ...news.sources[0], prominence: { kind: "broadcast_running_order", program: "SBS 8뉴스", editionDate: date, rank: 1,
-      url: "https://news.sbs.co.kr/news/programMain.do?broad_date=20261125&prog_cd=R1" } }];
-    dependencies.selectCartoonNews.mockResolvedValue({ ...news, sources });
+    const sources = [{ title: "방송 첫 보도", publisher: "SBS", url: "https://news.sbs.co.kr/news/endPage.do?news_id=N1000001", publishedAt: now.toISOString(),
+      prominence: { kind: "broadcast_running_order", program: "SBS 8뉴스", editionDate: date, rank: 1,
+        url: "https://news.sbs.co.kr/news/programMain.do?broad_date=20261125&prog_cd=R1" } }, news.sources[0]];
+    dependencies.selectCartoonNews.mockResolvedValue({ selection: { ...news, sources }, audit });
+    dependencies.planCartoonNews.mockRejectedValueOnce(new Error("Planning unavailable"));
+    expect(await processDailyCartoon(date)).toEqual({ processed: true, status: "failed" });
+    expect(f.row.sources).toEqual(sources);
+    Object.assign(f.row, { status: "processing", attempts: 2, claim_token: "claim-2" });
     expect(await processDailyCartoon(date)).toEqual({ processed: true, status: "ready" });
     expect(f.row.sources).toEqual(sources);
+    expect(dependencies.selectCartoonNews).toHaveBeenCalledTimes(1);
+    expect(dependencies.planCartoonNews).toHaveBeenLastCalledWith({ ...news, sources }, now.getTime() + 100_000);
   });
 
   test("selects public news, checkpoints it, then stores one image in its token-specific path", async () => {
     const f = fixture();
     expect(await processDailyCartoon(date)).toEqual({ processed: true, status: "ready" });
     expect(f.db.rpc).toHaveBeenCalledWith("claim_daily_cartoon", { p_date: date });
-    expect(dependencies.selectCartoonNews).toHaveBeenCalledWith(date);
-    expect(dependencies.illustrate).toHaveBeenCalledWith(news.imagePrompt);
+    expect(dependencies.selectCartoonNews).toHaveBeenCalledWith(date, now, now.getTime() + 100_000);
+    expect(dependencies.planCartoonNews).toHaveBeenCalledWith(news, now.getTime() + 100_000);
+    expect(dependencies.illustrate).toHaveBeenCalledWith(plan.imagePrompt);
     expect(f.row).toMatchObject({ status: "ready", stage: "drawing", headline: news.headline, sources: news.sources,
-      image_prompt: news.imagePrompt, image_path: `${date}/claim-1.png`, retry_after: null });
+      image_prompt: plan.imagePrompt, image_path: `${date}/claim-1.png`, retry_after: null, selection_audit: audit });
     expect(f.db.storage.from).toHaveBeenCalledWith(CARTOON_BUCKET);
     expect(f.upload).toHaveBeenCalledWith(`${date}/claim-1.png`, expect.any(Buffer), { contentType: "image/png", upsert: false });
     expect(f.objects.has(f.row.image_path!)).toBe(true);
@@ -119,16 +137,17 @@ describe("shared cartoon worker and fenced persistence", () => {
   });
 
   test("no verifiable news becomes unavailable with a 15-minute retry cooldown and no image charge", async () => {
-    const f = fixture(); dependencies.selectCartoonNews.mockResolvedValue(null);
+    const f = fixture(); dependencies.selectCartoonNews.mockResolvedValue({ selection: null, audit: { ...audit, selectedIssueId: null } });
     expect(await processDailyCartoon(date)).toEqual({ processed: true, status: "unavailable" });
     expect(f.row.status).toBe("unavailable");
+    expect(f.row.selection_audit).toMatchObject({ selectedIssueId: null });
     expect(f.row.retry_after).toBe(new Date(now.getTime() + 15 * 60_000).toISOString());
-    expect(dependencies.illustrate).not.toHaveBeenCalled(); expect(f.upload).not.toHaveBeenCalled();
+    expect(dependencies.planCartoonNews).not.toHaveBeenCalled(); expect(dependencies.illustrate).not.toHaveBeenCalled(); expect(f.upload).not.toHaveBeenCalled();
   });
 
   test("the last unavailable attempt has no further retry deadline", async () => {
     const f = fixture(); f.row.attempts = 3;
-    dependencies.selectCartoonNews.mockResolvedValue(null);
+    dependencies.selectCartoonNews.mockResolvedValue({ selection: null, audit: { ...audit, selectedIssueId: null } });
     expect(await processDailyCartoon(date)).toEqual({ processed: true, status: "unavailable" });
     expect(f.row.retry_after).toBeNull();
     expect(f.row.attempts).toBe(3);
@@ -139,13 +158,14 @@ describe("shared cartoon worker and fenced persistence", () => {
     const f = fixture();
     expect(await processDailyCartoon(date, true)).toEqual({ processed: true, status: "ready" });
     expect(f.db.rpc).toHaveBeenCalledWith("claim_daily_cartoon", { p_date: date, p_retry_unavailable: true });
-    expect(dependencies.selectCartoonNews).toHaveBeenCalledWith(date);
+    expect(dependencies.selectCartoonNews).toHaveBeenCalledWith(date, now, now.getTime() + 100_000);
   });
 
   test("resuming a saved prompt does not repeat news selection", async () => {
     const f = fixture({ resumed: true });
     expect(await processDailyCartoon(date)).toEqual({ processed: true, status: "ready" });
     expect(dependencies.selectCartoonNews).not.toHaveBeenCalled();
+    expect(dependencies.planCartoonNews).not.toHaveBeenCalled();
     expect(dependencies.illustrate).toHaveBeenCalledWith("Saved editorial prompt");
     expect(f.row.image_prompt).toBe("Saved editorial prompt");
   });
@@ -164,11 +184,69 @@ describe("shared cartoon worker and fenced persistence", () => {
     expect(dependencies.selectCartoonNews).not.toHaveBeenCalled(); expect(dependencies.illustrate).not.toHaveBeenCalled();
   });
 
-  test("a lost lease at the news checkpoint stops before drawing", async () => {
+  test("a lost lease at the plan checkpoint stops before drawing", async () => {
     const f = fixture({ beforeCheckpoint: row => { row.claim_token = "claim-2"; } });
     expect(await processDailyCartoon(date)).toEqual({ processed: true, status: "superseded" });
     expect(f.row.claim_token).toBe("claim-2"); expect(f.row.image_prompt).toBeNull();
     expect(dependencies.illustrate).not.toHaveBeenCalled(); expect(f.upload).not.toHaveBeenCalled();
+  });
+
+  test("a lost lease at the editorial checkpoint stops before paid planning", async () => {
+    const f = fixture({ beforeSelection: row => { row.claim_token = "claim-2"; } });
+    expect(await processDailyCartoon(date)).toEqual({ processed: true, status: "superseded" });
+    expect(f.row.selection_audit).toBeUndefined();
+    expect(dependencies.planCartoonNews).not.toHaveBeenCalled();
+    expect(dependencies.illustrate).not.toHaveBeenCalled();
+  });
+
+  test("planning failure resumes the committed editorial choice without repeating discovery or ranking", async () => {
+    const f = fixture();
+    dependencies.planCartoonNews.mockImplementationOnce(async () => {
+      expect(f.row).toMatchObject({ headline: news.headline, selection_audit: audit, image_prompt: null });
+      throw new Error("Planning unavailable");
+    });
+    expect(await processDailyCartoon(date)).toEqual({ processed: true, status: "failed" });
+    expect(f.row).toMatchObject({ headline: news.headline, selected_at: news.selectedAt, selection_audit: audit, image_prompt: null });
+    expect(dependencies.illustrate).not.toHaveBeenCalled();
+    Object.assign(f.row, { status: "processing", attempts: 2, claim_token: "claim-2" });
+    vi.setSystemTime(new Date(now.getTime() + 16 * 60_000));
+    expect(await processDailyCartoon(date)).toEqual({ processed: true, status: "ready" });
+    expect(dependencies.selectCartoonNews).toHaveBeenCalledTimes(1);
+    expect(dependencies.planCartoonNews).toHaveBeenLastCalledWith(news, now.getTime() + 16 * 60_000 + 100_000);
+    expect(f.row.selected_at).toBe(news.selectedAt);
+  });
+
+  test("a committed selection survives a lost checkpoint response", async () => {
+    const f = fixture({ selectionResponseLost: true });
+    expect(await processDailyCartoon(date)).toEqual({ processed: true, status: "failed" });
+    expect(dependencies.planCartoonNews).not.toHaveBeenCalled();
+    expect(f.row.selection_audit).toEqual(audit);
+    Object.assign(f.row, { status: "processing", attempts: 2, claim_token: "claim-2" });
+    expect(await processDailyCartoon(date)).toEqual({ processed: true, status: "ready" });
+    expect(dependencies.selectCartoonNews).toHaveBeenCalledTimes(1);
+    expect(dependencies.planCartoonNews).toHaveBeenCalledWith(news, now.getTime() + 100_000);
+  });
+
+  test("ranking and planning receive the same deadline even after slow discovery", async () => {
+    fixture();
+    dependencies.selectCartoonNews.mockImplementationOnce(async () => {
+      vi.setSystemTime(new Date(now.getTime() + 95_000));
+      return { selection: news, audit };
+    });
+    expect(await processDailyCartoon(date)).toEqual({ processed: true, status: "ready" });
+    expect(dependencies.planCartoonNews).toHaveBeenCalledWith(news, now.getTime() + 100_000);
+  });
+
+  test("an exhausted shared deadline preserves the editorial checkpoint and starts no plan or image", async () => {
+    const f = fixture();
+    dependencies.selectCartoonNews.mockImplementationOnce(async () => {
+      vi.setSystemTime(new Date(now.getTime() + 100_000));
+      return { selection: news, audit };
+    });
+    expect(await processDailyCartoon(date)).toEqual({ processed: true, status: "failed" });
+    expect(f.row).toMatchObject({ headline: news.headline, selection_audit: audit, image_prompt: null });
+    expect(dependencies.planCartoonNews).not.toHaveBeenCalled();
+    expect(dependencies.illustrate).not.toHaveBeenCalled();
   });
 
   test("a stale worker cannot publish over a new token and cleans only its own image", async () => {

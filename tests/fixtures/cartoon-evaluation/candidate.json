@@ -1,0 +1,10 @@
+{
+  "datasetId": "synthetic-editorial-examples-v1",
+  "synthetic": true,
+  "runs": [
+    { "version": "2", "date": "2026-11-20", "cutoff": "2026-11-20T10:00:00Z", "discoveredIssues": [{"id":"water-outage"},{"id":"budget"},{"id":"routine"}], "eligibleIssues": [{"id":"water-outage"},{"id":"budget"}], "selectedIssueId": "water-outage", "costUsd": 0.04, "durationMs": 20000 },
+    { "version": "2", "date": "2026-11-21", "cutoff": "2026-11-21T10:00:00Z", "discoveredIssues": [{"id":"flood"},{"id":"budget"}], "eligibleIssues": [{"id":"flood"},{"id":"budget"}], "selectedIssueId": "flood", "costUsd": 0.04, "durationMs": 20000 },
+    { "version": "2", "date": "2026-11-22", "cutoff": "2026-11-22T10:00:00Z", "discoveredIssues": [{"id":"court"}], "eligibleIssues": [{"id":"court"}], "selectedIssueId": "court", "costUsd": 0.04, "durationMs": 20000 },
+    { "version": "2", "date": "2026-11-23", "cutoff": "2026-11-23T10:00:00Z", "discoveredIssues": [{"id":"storm"},{"id":"rumor"}], "eligibleIssues": [], "selectedIssueId": null, "costUsd": 0.04, "durationMs": 20000 }
+  ]
+}

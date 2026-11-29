@@ -8,7 +8,8 @@
     "start": "next start",
     "lint": "eslint",
     "test": "vitest run && node --test \"src/**/*.test.js\"",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "eval:cartoon": "node scripts/evaluate-cartoon-news.mjs"
   },
   "dependencies": {
     "@supabase/ssr": "0.8.0",

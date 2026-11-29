@@ -78,6 +78,7 @@ function Edition({ requestedDate, today, autoRequested }) {
   const chooseDate = day => { if (validDate(day) && day <= today) router.replace(`/cartoon?date=${encodeURIComponent(day)}`, { scroll: false }); };
   const sources = (cartoon?.sources ?? []).map(source => ({ ...source, href: sourceUrl(source.url), broadcast: broadcastEvidence(source, date) })).filter(source => source.href);
   const selectedAt = timestamp(cartoon?.selectedAt);
+  const cutoff = timestamp(cartoon?.cutoff);
   const comparing = mode === "both";
   const ready = cartoon?.status === "ready";
   const primarySource = sources[0];
@@ -117,6 +118,7 @@ function Edition({ requestedDate, today, autoRequested }) {
           <div className={s.kicker}><span>01 / 세상의 하루</span><span>{date === today ? "오늘의 대표 뉴스" : "이날의 대표 뉴스"}</span></div>
           <h2 id="news-title">{cartoon?.headline || (loading ? "이날의 이야기를 불러오는 중" : pending(cartoon) || posting ? "이날을 담을 한 장면을 찾고 있어요" : "하루를 읽는 또 하나의 시선")}</h2>
           {!ready && <p className={s.leadNote}>{date === today ? "오늘은 밤 10시 이후, 저녁 뉴스의 선두 기사에서 대표 사건을 골라요." : "선택한 날짜에 나온 보도 중 저녁 뉴스의 선두 기사를 살펴 대표 사건을 골라요."} 같은 사건을 독립 매체 두 곳 이상에서 확인하고, 근거가 부족하면 다른 기사로 대신 채우지 않아요.</p>}
+          {cutoff && <p className={s.leadNote}><time dateTime={cartoon.cutoff}>보도 기준 · {cutoff} (한국 시간)</time><br />이 시각 이후의 소식은 포함하지 않아요.</p>}
           {primarySource && <a className={s.primarySource} href={primarySource.href} target="_blank" rel="noopener noreferrer"><span>{primarySource.publisher || "대표 출처"}{timestamp(primarySource.publishedAt) && ` · ${timestamp(primarySource.publishedAt)}`}</span><strong>원문 보기 ↗</strong></a>}
         </section>
 
