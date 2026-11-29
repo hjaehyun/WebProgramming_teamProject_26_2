@@ -82,6 +82,11 @@ function Edition({ requestedDate, today, autoRequested }) {
   const comparing = mode === "both";
   const ready = cartoon?.status === "ready";
   const primarySource = sources[0];
+  const selectionNotice = cartoon?.selectionMethod === "available_lead"
+    ? { title: "확인 가능한 방송 주요 뉴스", detail: "일부 방송의 첫 보도를 선정 후보로 활용하기 어려워, 확인 가능한 방송 주요 뉴스 중에서 선정했어요." }
+    : cartoon?.selectionMethod === "verified_news"
+      ? { title: "당일 주요 뉴스로 대체 선정", detail: "방송 첫 보도에서 선정하기 어려워, 독립 매체 두 곳 이상에서 확인한 같은 날짜의 주요 뉴스를 골랐어요." }
+      : null;
 
   return (
     <>
@@ -115,9 +120,10 @@ function Edition({ requestedDate, today, autoRequested }) {
         {error && <div className={s.notice} role="alert"><p>{error}</p><button onClick={refresh}>다시 불러오기</button></div>}
 
         <section className={s.lead} aria-labelledby="news-title">
-          <div className={s.kicker}><span>01 / 세상의 하루</span><span>{date === today ? "오늘의 대표 뉴스" : "이날의 대표 뉴스"}</span></div>
+          <div className={s.kicker}><span>01 / 세상의 하루</span><span>{cartoon?.selectionMethod === "verified_news" ? date === today ? "오늘의 주요 뉴스" : "이날의 주요 뉴스" : date === today ? "오늘의 대표 뉴스" : "이날의 대표 뉴스"}</span></div>
           <h2 id="news-title">{cartoon?.headline || (loading ? "이날의 이야기를 불러오는 중" : pending(cartoon) || posting ? "이날을 담을 한 장면을 찾고 있어요" : "하루를 읽는 또 하나의 시선")}</h2>
-          {!ready && <p className={s.leadNote}>{date === today ? "오늘은 밤 10시 이후, 저녁 뉴스의 선두 기사에서 대표 사건을 골라요." : "선택한 날짜에 나온 보도 중 저녁 뉴스의 선두 기사를 살펴 대표 사건을 골라요."} 같은 사건을 독립 매체 두 곳 이상에서 확인하고, 근거가 부족하면 다른 기사로 대신 채우지 않아요.</p>}
+          {!ready && <p className={s.leadNote}>{date === today ? "오늘은 밤 10시 이후, 저녁 뉴스의 선두 기사를 우선 살펴봐요." : "선택한 날짜에 나온 보도 중 저녁 뉴스의 선두 기사를 우선 살펴봐요."} 선정이 어려우면 같은 날짜의 다른 주요 기사로 범위를 넓혀요. 같은 사건을 독립 매체 두 곳 이상에서 확인해요.</p>}
+          {cartoon?.headline && selectionNotice && <p className={s.leadNote} aria-label="뉴스 선정 안내"><strong>{selectionNotice.title}</strong><br />{selectionNotice.detail}</p>}
           {cutoff && <p className={s.leadNote}><time dateTime={cartoon.cutoff}>보도 기준 · {cutoff} (한국 시간)</time><br />이 시각 이후의 소식은 포함하지 않아요.</p>}
           {primarySource && <a className={s.primarySource} href={primarySource.href} target="_blank" rel="noopener noreferrer"><span>{primarySource.publisher || "대표 출처"}{timestamp(primarySource.publishedAt) && ` · ${timestamp(primarySource.publishedAt)}`}</span><strong>원문 보기 ↗</strong></a>}
         </section>
@@ -186,7 +192,7 @@ function CartoonStatus({ cartoon, loading, posting, enabled, beforeAvailable, is
   if (loading) { title = "지면을 펼치고 있어요"; detail = "잠시만 기다려 주세요."; }
   else if (working) { title = drawing ? "만평 한 장을 그리고 있어요" : "대표 뉴스를 살펴보고 있어요"; detail = "완성되면 이 자리에 보여드릴게요."; }
   else if (cartoon?.status === "failed") { title = exhausted ? "이날의 생성 시도를 모두 사용했어요" : `${isToday ? "오늘" : "이날"}의 만평을 완성하지 못했어요`; detail = exhausted ? "이 날짜는 더 요청할 수 없어요. 다른 날짜의 만평을 펼쳐보세요." : canRequest ? "다시 시도할 수 있어요." : retryAt ? "잠시 뒤 다시 시도할 수 있어요." : cartoon.error || "잠시 후 다시 확인해 주세요."; }
-  else if (cartoon?.status === "unavailable") { title = exhausted ? "이날의 생성 시도를 모두 사용했어요" : "선정할 뉴스를 확인하지 못했어요"; detail = exhausted ? "뉴스를 다시 찾아봤지만 충분한 근거를 확인하지 못했어요. 다른 날짜의 만평을 펼쳐보세요." : canRequest ? "방송 선두 기사와 다른 매체의 보도를 다시 확인할 수 있어요. 근거가 부족하면 다른 기사로 대신 채우지 않아요." : retryAt ? "잠시 뒤 뉴스를 다시 선정할 수 있어요." : cartoon.error || "확인할 수 있는 보도를 찾지 못했어요. 다시 불러와 재선정 가능 여부를 확인해 주세요."; }
+  else if (cartoon?.status === "unavailable") { title = exhausted ? "이날의 생성 시도를 모두 사용했어요" : "선정할 뉴스를 확인하지 못했어요"; detail = exhausted ? "뉴스를 다시 찾아봤지만 충분한 근거를 확인하지 못했어요. 다른 날짜의 만평을 펼쳐보세요." : canRequest ? "방송 첫 뉴스를 우선 확인하고, 선정이 어려우면 같은 날짜의 다른 주요 기사에서도 찾아요. 독립 매체 두 곳에서 확인된 뉴스로 다시 선정해요." : retryAt ? "잠시 뒤 뉴스를 다시 선정할 수 있어요." : "같은 날짜의 주요 보도에서 충분한 근거를 확인하지 못했어요. 다시 불러와 재선정 가능 여부를 확인해 주세요."; }
   else if (!enabled) { title = "하루만평을 준비하고 있어요"; detail = "새로운 지면이 열리면 이곳에서 만나요."; }
   else if (isToday && beforeAvailable) { title = "밤 10시 이후에 만나요"; detail = "저녁 주요 보도가 모이면 선두 기사와 독립 매체의 보도를 확인해 오늘의 만평을 준비해요."; }
   else if (isToday) { title = "오늘의 지면을 준비해요"; detail = "대표 뉴스 한 가지를 골라 모두가 함께 볼 만평을 만들어요."; }

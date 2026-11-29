@@ -12,7 +12,7 @@ const NEWS_BUDGET_MS = 100_000;
 const columns = "cartoon_date,status,stage,headline,summary,selection_reason,caption,sources,image_path,selected_at,selection_audit,completed_at,error_message,attempts,retry_after,claimed_at";
 type Row = Record<string, any>;
 
-/** Only this timestamp leaves the private audit; legacy editions retain their original coverage window. */
+/** Legacy editions retain their original coverage window. */
 function coverageCutoff(row: Row, date: string): string | null {
   const start = Date.parse(`${date}T00:00:00+09:00`), end = Date.parse(`${date}T23:59:59.999+09:00`);
   const selected = typeof row.selected_at === "string" ? Date.parse(row.selected_at) : NaN;
@@ -20,6 +20,14 @@ function coverageCutoff(row: Row, date: string): string | null {
   const recorded = audit?.version === "2" && audit?.date === date && typeof audit.cutoff === "string" ? Date.parse(audit.cutoff) : NaN;
   if (Number.isFinite(recorded) && recorded >= start && recorded <= end && recorded <= selected) return new Date(recorded).toISOString();
   return Number.isFinite(selected) && selected >= start ? new Date(Math.min(selected, end)).toISOString() : null;
+}
+
+/** Expose only the server's bounded selection method, never the private evidence ledger. */
+function selectionMethod(row: Row, date: string): "broadcast_lead" | "available_lead" | "verified_news" | null {
+  const audit = row.selection_audit;
+  if (audit?.version !== "2" || audit.date !== date || row.cartoon_date !== date
+    || typeof audit.selectedIssueId !== "string" || !audit.selectedIssueId.trim()) return null;
+  return ["broadcast_lead", "available_lead", "verified_news"].includes(audit.selectionMethod) ? audit.selectionMethod : null;
 }
 
 /** A committed editorial choice survives a later planning error, without a new paid search. */
@@ -72,7 +80,7 @@ export async function cartoonPayload(db: SupabaseClient, date: string, now = new
     dates: (archive.data ?? []).map(r => r.cartoon_date as string),
     cartoon: row ? {
       date: row.cartoon_date, status: expired ? "failed" : row.status, stage: row.stage,
-      headline: row.headline, summary: row.summary, selectionReason: row.selection_reason,
+      headline: row.headline, summary: row.summary, selectionReason: row.selection_reason, selectionMethod: selectionMethod(row, date),
       caption: row.caption, sources: row.sources ?? [], imageUrl,
       imageError: Boolean(row.status === "ready" && row.image_path && !imageUrl),
       selectedAt: row.selected_at, cutoff: coverageCutoff(row, date), completedAt: row.completed_at, retryAt: row.attempts < 3 ? row.retry_after : null,
@@ -116,7 +124,7 @@ export async function processDailyCartoon(date = seoulDate(), retryUnavailable =
         if (!selection) {
           const unavailable = await update({ status: "unavailable", selection_audit: result.audit, completed_at: new Date().toISOString(),
             retry_after: job.attempts < 3 ? new Date(Date.now() + RETRY_MS).toISOString() : null,
-            error_message: "선택한 날짜의 방송 선두 기사와 독립 매체의 보도를 충분히 확인하지 못했어요. 다른 기사로 대신 채우지 않았어요." });
+            error_message: "선택한 날짜의 방송 첫 뉴스와 다른 주요 기사까지 살펴봤지만, 날짜와 출처를 확인할 수 있는 주요 뉴스를 선정하지 못했어요." });
           if (unavailable.error) throw unavailable.error;
           return { processed: true, status: unavailable.data ? "unavailable" : "superseded" };
         }

@@ -213,12 +213,35 @@ describe("cartoon public DTO", () => {
       image_path: `${date}/internal-token.png`, image_prompt: "INTERNAL_PROMPT", claim_token: "INTERNAL_CLAIM", claimed_at: now.toISOString(), attempts: 2,
       selected_at: now.toISOString(), selection_audit: { version: "2", date, cutoff: now.toISOString(), ranking: "PRIVATE_RANKING" }, completed_at: now.toISOString(), error_message: null, entry_snapshot: "PRIVATE_JOURNAL", user_id: "PRIVATE_USER", created_at: "INTERNAL_CREATED_AT" });
     const response = await get(); expect(response.status).toBe(200); const payload = await response.json();
-    expect(Object.keys(payload.cartoon).sort()).toEqual(["date", "status", "stage", "headline", "summary", "selectionReason", "caption", "sources", "imageUrl", "imageError", "selectedAt", "cutoff", "completedAt", "error", "attempts", "maxAttempts"].sort());
+    expect(Object.keys(payload.cartoon).sort()).toEqual(["date", "status", "stage", "headline", "summary", "selectionReason", "selectionMethod", "caption", "sources", "imageUrl", "imageError", "selectedAt", "cutoff", "completedAt", "error", "attempts", "maxAttempts"].sort());
     expect(payload.cartoon).toMatchObject({ attempts: 2, maxAttempts: 3, cutoff: now.toISOString() });
     const serialized = JSON.stringify(payload);
     for (const privateValue of ["image_path", "image_prompt", "claim_token", "claimed_at", "entry_snapshot", "user_id", "selection_audit", "PRIVATE_RANKING", "INTERNAL_PROMPT", "INTERNAL_CLAIM", "PRIVATE_JOURNAL", "PRIVATE_USER", "INTERNAL_CREATED_AT"]) expect(serialized).not.toContain(privateValue);
     expect(f.tables).toEqual(["daily_cartoons", "daily_cartoons"]);
     expect(f.sign).toHaveBeenCalledWith(`${date}/internal-token.png`, 3600);
+  });
+
+  test.each(["broadcast_lead", "available_lead", "verified_news"])("publishes the bounded %s method without its private evidence", async selectionMethod => {
+    f.setRow({ cartoon_date: date, status: "ready", attempts: 1, selected_at: now.toISOString(),
+      selection_audit: { version: "2", date, selectedIssueId: "PRIVATE_ISSUE", selectionMethod,
+        ranking: "PRIVATE_RANKING", rejected: "PRIVATE_REJECTIONS" } });
+    const response = await cartoonPayload(f.admin as never, date, now);
+    expect(response.cartoon?.selectionMethod).toBe(selectionMethod);
+    const serialized = JSON.stringify(response);
+    for (const value of ["selection_audit", "PRIVATE_ISSUE", "PRIVATE_RANKING", "PRIVATE_REJECTIONS"]) expect(serialized).not.toContain(value);
+  });
+
+  test.each([
+    null, {}, { version: "1" }, { date: "2026-11-24" }, { selectedIssueId: null }, { selectedIssueId: " " },
+    { selectionMethod: "PRIVATE_UNKNOWN_METHOD" }, { selectionMethod: { value: "verified_news" } },
+  ])("hides unknown or uncommitted selection methods (%j)", async overrides => {
+    f.setRow({ cartoon_date: date, status: "ready", attempts: 1, selected_at: now.toISOString(),
+      selection_audit: overrides === null ? null : Object.keys(overrides).length === 0 ? {} : {
+        version: "2", date, selectedIssueId: "selected", selectionMethod: "verified_news", ...overrides,
+      } });
+    const response = await cartoonPayload(f.admin as never, date, now);
+    expect(response.cartoon?.selectionMethod).toBeNull();
+    expect(JSON.stringify(response)).not.toContain("PRIVATE_UNKNOWN_METHOD");
   });
 
   test("legacy editions derive coverage from selection time capped at the edition's end", async () => {
