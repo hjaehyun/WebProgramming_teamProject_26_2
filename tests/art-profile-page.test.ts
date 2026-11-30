@@ -151,7 +151,7 @@ describe("optional illustration profile", () => {
     expect(page.field("art-appearance").props.value).toBe("");
     expect(page.all().some(node => node.props.id === "art-profile-enabled")).toBe(false);
     expect(page.text(page.field("art-profile-onboarding"))).toBe("아래 AI 전송에 동의하면 입력한 내 모습이 새 그림에 반영돼요. 원하지 않으면 비워 두세요.");
-    expect(page.text(page.field("ai-consent-description"))).toContain("동의하면 위에 입력한 내 모습도 내 그림을 그릴 때 함께 보내요.");
+    expect(page.text(page.field("ai-consent-description"))).toContain("동의하면 입력한 내 모습도 내 그림을 그릴 때 함께 보내요.");
     expect(page.field("art-occupation").props.maxLength).toBe(80);
     expect(page.field("art-appearance").props.maxLength).toBe(200);
     expect(page.text()).toContain("선택 입력");
@@ -287,5 +287,16 @@ describe("optional illustration profile", () => {
     style.props.onClick(); page.render();
     await page.button("수채화로 시작하기").props.onClick();
     expect(page.save.mock.calls[0][0]).toMatchObject({ consent: false, artProfileEnabled: false, artProfile: { gender: "male" } });
+  });
+
+  test("the style step's consent text does not point 'above' to details entered on the previous step", () => {
+    const page = mount();
+    const name = page.all().find(node => node.type === "input" && node.props.autoComplete === "nickname")!;
+    name.props.onChange({ target: { value: "첫 기록" } }); page.render();
+    page.button("다음").props.onClick(); page.render();
+    expect(page.all().some(node => node.props.id === "art-gender")).toBe(false);
+    const description = page.text(page.field("ai-consent-description"));
+    expect(description).toContain("동의하면 입력한 내 모습도 내 그림을 그릴 때 함께 보내요.");
+    expect(description).not.toContain("위에");
   });
 });
