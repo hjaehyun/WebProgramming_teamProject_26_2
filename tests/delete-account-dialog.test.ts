@@ -41,9 +41,11 @@ function mount(social = false) {
   render();
   const dialogEl = () => find(node => node.type === "dialog")!;
   const trigger = () => find(node => node.type === "button" && node.props["aria-haspopup"] === "dialog")!;
-  const dialog = { showModal: vi.fn(), close: vi.fn() }, opener = { focus: vi.fn() };
+  const dialog = { showModal: vi.fn(), close: vi.fn() }, opener = { focus: vi.fn() }, title = { focus: vi.fn() };
   dialogEl().props.ref.current = dialog;
   trigger().props.ref.current = opener;
+  const titleRef = find(node => node.type === "h2")!.props.ref;
+  if (titleRef) titleRef.current = title;
   const input = () => find(node => node.type === "input")!;
   const submitButton = () => find(node => node.type === "button" && node.props.type === "submit")!;
   const cancelButton = () => find(node => node.type === "button" && text(node) === "취소")!;
@@ -53,7 +55,7 @@ function mount(social = false) {
     render();
     return Promise.resolve(pending).then(render);
   };
-  return { render, find, text, dialogEl, trigger, dialog, opener, input, submitButton, cancelButton, type, submit };
+  return { render, find, text, dialogEl, trigger, dialog, opener, title, input, submitButton, cancelButton, type, submit };
 }
 
 beforeEach(() => { vi.clearAllMocks(); vi.stubGlobal("React", React); });
@@ -87,6 +89,34 @@ describe("account deletion dialog", () => {
     const page = mount();
     page.trigger().props.onClick();
     expect(page.dialog.showModal).toHaveBeenCalledTimes(1);
+  });
+
+  test("opening focuses the title, not the password field, so a phone keyboard does not cover the card", () => {
+    const page = mount();
+    expect(page.input().props.autoFocus).toBeUndefined();
+    const title = page.find(node => node.type === "h2")!;
+    expect(title.props.tabIndex).toBe(-1);
+    page.trigger().props.onClick();
+    expect(page.title.focus).toHaveBeenCalledTimes(1);
+  });
+
+  test("screen readers hear the irreversibility warning with the title", () => {
+    const page = mount();
+    const description = page.dialogEl().props["aria-describedby"];
+    expect(description).toBeTruthy();
+    expect(page.text(page.find(node => node.props.id === description))).toContain("되돌릴 수 없어요");
+  });
+
+  test("a close request the browser forces during deletion reopens the dialog and keeps the input", () => {
+    mocks.deleteAccount.mockReturnValue(new Promise(() => {}));
+    const page = mount();
+    page.type("pw");
+    void page.submit();
+    page.dialogEl().props.onClose();
+    page.render();
+    expect(page.dialog.showModal).toHaveBeenCalledTimes(1);
+    expect(page.input().props.value).toBe("pw");
+    expect(page.opener.focus).not.toHaveBeenCalled();
   });
 
   test("outside click closes, inside click does not", () => {
@@ -159,5 +189,11 @@ describe("account deletion dialog", () => {
     const css = readFileSync("src/app/me/me.module.css", "utf8");
     expect(css).toMatch(/\.deleteDialog::backdrop\s*\{[^}]*background:\s*transparent/);
     expect(css).toMatch(/\.deleteDialog\s*\{[^}]*margin:\s*auto auto 76px/);
+  });
+
+  test("inside the phone frame on a tall window the card follows the frame's bottom, not the window's", () => {
+    // The frame is min(100dvh - 48px, 932px) tall and centred: its bottom gap is max(24px, 50dvh - 466px).
+    const css = readFileSync("src/app/me/me.module.css", "utf8");
+    expect(css).toMatch(/\.deleteDialog\s*\{[^}]*margin-bottom:\s*max\(100px,\s*calc\(50dvh - 390px\)\)/);
   });
 });

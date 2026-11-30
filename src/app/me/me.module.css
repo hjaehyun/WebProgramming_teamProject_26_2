@@ -48,9 +48,10 @@
 .deleteIcon { width: 36px; height: 36px; flex-shrink: 0; border-radius: 18px; background: #FDF6F4; color: var(--danger); display: flex; align-items: center; justify-content: center; }
 .deleteText { margin: 0; font-size: 13px; line-height: 1.65; color: var(--ink-2); }
 .deleteText strong { color: var(--danger); }
-/* Phone frame on a wide window: the frame stops 24px above the window edge and can be 340px wide. */
+/* Phone frame on a wide window: it is min(100dvh - 48px, 932px) tall and centred, so its bottom
+   gap is max(24px, 50dvh - 466px); the card adds the 76px above the navigation. It can be 340px wide. */
 @media (min-width: 768px) and (min-height: 600px) {
-  .deleteDialog { width: 308px; margin-bottom: 100px; }
+  .deleteDialog { width: 308px; margin-bottom: max(100px, calc(50dvh - 390px)); }
 }
 .dangerActions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .dangerBtn { background: var(--danger); }

@@ -16,8 +16,8 @@ export function DeleteAccountDialog({ social }) {
   const [password, setPassword] = useState(""); // social accounts type '탈퇴' here instead
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
-  const dialog = useRef(null), opener = useRef(null);
-  const titleId = useId();
+  const dialog = useRef(null), opener = useRef(null), title = useRef(null);
+  const titleId = useId(), descriptionId = `${titleId}-desc`;
   const close = () => { if (!busy) dialog.current?.close(); };
 
   async function submit(e) {
@@ -39,7 +39,8 @@ export function DeleteAccountDialog({ social }) {
         type="button"
         className={s.dangerLink}
         aria-haspopup="dialog"
-        onClick={() => { setError(null); dialog.current?.showModal(); }}
+        // Start on the title, not the password field: a phone keyboard would cover the card at once.
+        onClick={() => { setError(null); dialog.current?.showModal(); title.current?.focus(); }}
       >
         회원탈퇴
       </button>
@@ -47,9 +48,15 @@ export function DeleteAccountDialog({ social }) {
         ref={dialog}
         className={s.deleteDialog}
         aria-labelledby={titleId}
+        aria-describedby={descriptionId}
         onCancel={(e) => { if (busy) e.preventDefault(); }}
         onClick={(e) => { if (e.target === e.currentTarget) close(); }}
-        onClose={() => { setPassword(""); setError(null); opener.current?.focus(); }}
+        onClose={() => {
+          // Chrome lets a repeated Escape or back gesture close a modal even after cancel was
+          // prevented. While deleting, reopen it so the result (or an error) stays visible.
+          if (busy) { dialog.current?.showModal(); return; }
+          setPassword(""); setError(null); opener.current?.focus();
+        }}
       >
         <form className={s.deleteBody} onSubmit={submit}>
           <div className={s.deleteHead}>
@@ -59,9 +66,9 @@ export function DeleteAccountDialog({ social }) {
                 <path d="M12 9v4M12 17h.01" />
               </svg>
             </span>
-            <h2 id={titleId}>정말 탈퇴할까요?</h2>
+            <h2 id={titleId} ref={title} tabIndex={-1}>정말 탈퇴할까요?</h2>
           </div>
-          <p className={s.deleteText}>
+          <p id={descriptionId} className={s.deleteText}>
             지금까지 쓴 조각·그림·전시와 휴지통까지 바로 지워지고 <strong>되돌릴 수 없어요.</strong>
           </p>
           <label className="field">
@@ -72,7 +79,6 @@ export function DeleteAccountDialog({ social }) {
               autoComplete={social ? "off" : "current-password"}
               placeholder={social ? "탈퇴" : undefined}
               required
-              autoFocus
               disabled={busy}
               value={password}
               onChange={(e) => setPassword(e.target.value)}
