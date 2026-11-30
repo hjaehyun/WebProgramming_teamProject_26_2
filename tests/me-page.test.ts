@@ -36,4 +36,10 @@ describe("my page", () => {
     const html = renderToStaticMarkup(createElement(MyPage));
     expect(html).toMatch(/<a[^>]*href="\/trash"[^>]*>[\s\S]*?휴지통[\s\S]*?<\/a>/);
   });
+  test("회원탈퇴 opens a separate dialog instead of an inline form", () => {
+    mocks.store.mockReturnValue({ db, signOut: vi.fn(), changePassword: vi.fn(), deleteAccount: vi.fn() });
+    const html = renderToStaticMarkup(createElement(MyPage));
+    expect(html).toMatch(/<button[^>]*aria-haspopup="dialog"[^>]*>회원탈퇴<\/button>/);
+    expect(html).toMatch(/<dialog[^>]*>[\s\S]*정말 탈퇴할까요\?[\s\S]*<\/dialog>/);
+  });
 });
