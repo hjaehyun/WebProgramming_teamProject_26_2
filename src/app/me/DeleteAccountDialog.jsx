@@ -16,9 +16,17 @@ export function DeleteAccountDialog({ social }) {
   const [password, setPassword] = useState(""); // social accounts type '탈퇴' here instead
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
-  const dialog = useRef(null), opener = useRef(null), title = useRef(null);
+  const dialog = useRef(null), opener = useRef(null), title = useRef(null), field = useRef(null);
+  const pressedOutside = useRef(false);
   const titleId = useId(), descriptionId = `${titleId}-desc`;
   const close = () => { if (!busy) dialog.current?.close(); };
+  // A click on the backdrop and one on the card's own border both target the <dialog>, and so
+  // does a drag that starts inside the card and ends outside it. Only a press that starts and
+  // ends outside the card's box closes it.
+  const outside = (e) => {
+    const box = e.currentTarget.getBoundingClientRect();
+    return e.clientX < box.left || e.clientX > box.right || e.clientY < box.top || e.clientY > box.bottom;
+  };
 
   async function submit(e) {
     e.preventDefault();
@@ -29,6 +37,7 @@ export function DeleteAccountDialog({ social }) {
     } catch (err) {
       setError(err instanceof Error ? err.message : "탈퇴하지 못했어요");
       setBusy(false);
+      field.current?.focus(); // back to the field, ready to retry
     }
   }
 
@@ -50,7 +59,11 @@ export function DeleteAccountDialog({ social }) {
         aria-labelledby={titleId}
         aria-describedby={descriptionId}
         onCancel={(e) => { if (busy) e.preventDefault(); }}
-        onClick={(e) => { if (e.target === e.currentTarget) close(); }}
+        onPointerDown={(e) => { pressedOutside.current = outside(e); }}
+        onClick={(e) => {
+          if (e.target === e.currentTarget && pressedOutside.current && outside(e)) close();
+          pressedOutside.current = false;
+        }}
         onClose={() => {
           // Chrome lets a repeated Escape or back gesture close a modal even after cancel was
           // prevented. While deleting, reopen it so the result (or an error) stays visible.
@@ -78,8 +91,9 @@ export function DeleteAccountDialog({ social }) {
               type={social ? "text" : "password"}
               autoComplete={social ? "off" : "current-password"}
               placeholder={social ? "탈퇴" : undefined}
+              ref={field}
               required
-              disabled={busy}
+              readOnly={busy}
               value={password}
               onChange={(e) => setPassword(e.target.value)}
             />

@@ -47,6 +47,17 @@ function mount(social = false) {
   const titleRef = find(node => node.type === "h2")!.props.ref;
   if (titleRef) titleRef.current = title;
   const input = () => find(node => node.type === "input")!;
+  const field = { focus: vi.fn() };
+  const inputRef = input().props.ref;
+  if (inputRef) inputRef.current = field;
+  // Pointer events on the <dialog>: the card's box, and a point given in window coordinates.
+  // A click on the backdrop or on the card's own border targets the dialog element itself.
+  const card = { getBoundingClientRect: () => ({ left: 16, right: 359, top: 400, bottom: 700 }) };
+  const at = (x: number, y: number, target: unknown = card) => ({ clientX: x, clientY: y, target, currentTarget: card });
+  const press = (down: ReturnType<typeof at>, up: ReturnType<typeof at>) => {
+    dialogEl().props.onPointerDown?.(down);
+    dialogEl().props.onClick(up);
+  };
   const submitButton = () => find(node => node.type === "button" && node.props.type === "submit")!;
   const cancelButton = () => find(node => node.type === "button" && text(node) === "취소")!;
   const type = (value: string) => { input().props.onChange({ target: { value } }); render(); };
@@ -55,7 +66,7 @@ function mount(social = false) {
     render();
     return Promise.resolve(pending).then(render);
   };
-  return { render, find, text, dialogEl, trigger, dialog, opener, title, input, submitButton, cancelButton, type, submit };
+  return { render, find, text, dialogEl, trigger, dialog, opener, title, input, field, at, press, submitButton, cancelButton, type, submit };
 }
 
 beforeEach(() => { vi.clearAllMocks(); vi.stubGlobal("React", React); });
@@ -119,16 +130,25 @@ describe("account deletion dialog", () => {
     expect(page.opener.focus).not.toHaveBeenCalled();
   });
 
-  test("outside click closes, inside click does not", () => {
+  test("a click that starts and ends outside the card closes it; one on the card or its border does not", () => {
     const page = mount();
-    const backdrop = {};
-    page.dialogEl().props.onClick({ target: backdrop, currentTarget: backdrop });
+    page.press(page.at(5, 100), page.at(5, 100));
     expect(page.dialog.close).toHaveBeenCalledTimes(1);
-    page.dialogEl().props.onClick({ target: {}, currentTarget: backdrop });
+    page.press(page.at(100, 500, {}), page.at(100, 500, {}));
+    page.press(page.at(16, 500), page.at(16, 500));
     expect(page.dialog.close).toHaveBeenCalledTimes(1);
     const escape = { preventDefault: vi.fn() };
     page.dialogEl().props.onCancel(escape);
     expect(escape.preventDefault).not.toHaveBeenCalled();
+  });
+
+  test("dragging from inside the card and releasing outside keeps it open with the typed password", () => {
+    const page = mount();
+    page.type("pw");
+    page.press(page.at(100, 500, {}), page.at(5, 100));
+    page.render();
+    expect(page.dialog.close).not.toHaveBeenCalled();
+    expect(page.input().props.value).toBe("pw");
   });
 
   test("deleting cannot be dismissed", () => {
@@ -139,12 +159,13 @@ describe("account deletion dialog", () => {
     const escape = { preventDefault: vi.fn() };
     page.dialogEl().props.onCancel(escape);
     expect(escape.preventDefault).toHaveBeenCalledTimes(1);
-    const backdrop = {};
-    page.dialogEl().props.onClick({ target: backdrop, currentTarget: backdrop });
+    page.press(page.at(5, 100), page.at(5, 100));
     page.cancelButton().props.onClick();
     expect(page.dialog.close).not.toHaveBeenCalled();
     expect(page.cancelButton().props.disabled).toBe(true);
-    expect(page.input().props.disabled).toBe(true);
+    // Read-only rather than disabled, so a field submitted with Enter keeps its focus.
+    expect(page.input().props.readOnly).toBe(true);
+    expect(page.input().props.disabled).toBeFalsy();
     expect(page.text(page.submitButton())).toBe("지우는 중…");
   });
 
@@ -171,6 +192,8 @@ describe("account deletion dialog", () => {
     expect(page.text(page.submitButton())).toBe("탈퇴하기");
     expect(page.dialog.close).not.toHaveBeenCalled();
     expect(mocks.replace).not.toHaveBeenCalled();
+    expect(page.field.focus).toHaveBeenCalledTimes(1);
+    expect(page.input().props.readOnly).toBe(false);
   });
 
   test("closing clears the typed password and error", async () => {

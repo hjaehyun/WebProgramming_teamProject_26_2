@@ -267,7 +267,7 @@ function Profile() {
             <input id="ai-consent" type="checkbox" checked={consent} disabled={saving} onChange={e => { setConsent(e.target.checked); if (!e.target.checked) setArtProfileEnabled(false); }} aria-describedby="ai-consent-description ai-consent-optional" />
             <span>AI 전송에 동의해요 <span className={s.optional}>(선택)</span></span>
           </label>
-          <p id="ai-consent-description">조각글·작성 시각·저장된 장면 요약과 태그를 OpenAI로 보내 그림·큐레이터 해설·하루연결의 주제를 만들어요. {editing ? "‘내 그림에 반영하기’를 켠 프로필 정보는 내 그림 생성에도 사용돼요." : "동의하면 위에 입력한 내 모습도 내 그림을 그릴 때 함께 보내요."}</p>
+          <p id="ai-consent-description">조각글·작성 시각·저장된 장면 요약과 태그를 OpenAI로 보내 그림·큐레이터 해설·하루연결의 주제를 만들어요. {editing ? "‘내 그림에 반영하기’를 켠 프로필 정보는 내 그림 생성에도 사용돼요." : "동의하면 입력한 내 모습도 내 그림을 그릴 때 함께 보내요."}</p>
           <p id="ai-consent-optional">동의하지 않아도 글은 저장할 수 있어요. <Link href="/privacy">전송 정보 확인</Link></p>
         </section>
       </main>
