@@ -141,16 +141,24 @@ describe("shared cartoon worker and fenced persistence", () => {
     expect(await processDailyCartoon(date)).toEqual({ processed: true, status: "unavailable" });
     expect(f.row.status).toBe("unavailable");
     expect(f.row.selection_audit).toMatchObject({ selectedIssueId: null });
-    expect(f.row.retry_after).toBe(new Date(now.getTime() + 15 * 60_000).toISOString());
+    expect(f.row.retry_after).toBe(new Date(now.getTime() + 30_000).toISOString());
     expect(dependencies.planCartoonNews).not.toHaveBeenCalled(); expect(dependencies.illustrate).not.toHaveBeenCalled(); expect(f.upload).not.toHaveBeenCalled();
   });
 
+  test.each([3, 19])("an unavailable edition remains retryable below twenty attempts (%i used)", async attempts => {
+    const f = fixture(); f.row.attempts = attempts;
+    dependencies.selectCartoonNews.mockResolvedValue({ selection: null, audit: { ...audit, selectedIssueId: null } });
+    expect(await processDailyCartoon(date)).toEqual({ processed: true, status: "unavailable" });
+    expect(f.row.retry_after).toBe(new Date(now.getTime() + 30_000).toISOString());
+    expect(f.row.attempts).toBe(attempts);
+  });
+
   test("the last unavailable attempt has no further retry deadline", async () => {
-    const f = fixture(); f.row.attempts = 3;
+    const f = fixture(); f.row.attempts = 20;
     dependencies.selectCartoonNews.mockResolvedValue({ selection: null, audit: { ...audit, selectedIssueId: null } });
     expect(await processDailyCartoon(date)).toEqual({ processed: true, status: "unavailable" });
     expect(f.row.retry_after).toBeNull();
-    expect(f.row.attempts).toBe(3);
+    expect(f.row.attempts).toBe(20);
     expect(dependencies.illustrate).not.toHaveBeenCalled();
   });
 
@@ -289,10 +297,11 @@ describe("shared cartoon worker and fenced persistence", () => {
     expect(f.remove).not.toHaveBeenCalled();
   });
 
-  test("a confirmed failure waits 15 minutes and removes its unreferenced upload", async () => {
+  test("a confirmed failure waits 30 seconds and removes its unreferenced upload", async () => {
     const f = fixture({ finalWrite: "rejected" });
     expect(await processDailyCartoon(date)).toEqual({ processed: true, status: "failed" });
-    expect(f.row.retry_after).toBe(new Date(now.getTime() + 15 * 60_000).toISOString());
+    expect(f.row.retry_after).toBe(new Date(now.getTime() + 30_000).toISOString());
+    expect(f.row.error_message).toContain("30초 뒤");
     expect(f.row.image_path).toBeNull(); expect(f.objects.size).toBe(0);
   });
 
@@ -321,6 +330,14 @@ describe("shared cartoon worker and fenced persistence", () => {
     expect(await processDailyCartoon(date)).toEqual({ processed: true, status: "failed" });
     expect(f.completeDelayedWrite()).toBe(false); expect(f.objects.size).toBe(0);
     expect(f.row).toMatchObject({ status: "failed", image_path: null });
+  });
+
+  test.each([3, 19, 20])("provider failures distinguish retryable attempts from the twenty-attempt cap (%i used)", async attempts => {
+    const f = fixture(); f.row.attempts = attempts;
+    dependencies.selectCartoonNews.mockRejectedValue(new Error("provider failure"));
+    expect(await processDailyCartoon(date)).toEqual({ processed: true, status: "failed" });
+    if (attempts < 20) expect(f.row.error_message).toContain("30초 뒤");
+    else expect(f.row.error_message).toContain("횟수를 모두 사용");
   });
 
   test("provider failures expose only a fixed error and safe log metadata", async () => {

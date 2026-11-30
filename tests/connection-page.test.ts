@@ -37,6 +37,16 @@ beforeEach(() => {
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.clearAllMocks(); });
 
 describe("private diary-to-news screen", () => {
+  test("the first request and saved result both explain the server-provided attempt limit", () => {
+    setPayload(payload({ maxAttempts: 20 }));
+    expect(render().replace(/<!--.*?-->/g, "")).toContain("최대 20회 연결해요");
+    setPayload(payload({ maxAttempts: 20, connection: result({ attempts: 3, maxAttempts: 20 }), canRefresh: true }));
+    const html = render().replace(/<!--.*?-->/g, "");
+    expect(html).toContain("3 / 20회 사용");
+    expect(html).toContain("최대 20회 연결해요");
+    expect(html).not.toContain("최대 3회");
+  });
+
   test("a diary without a picture can connect and shows real fragments instead of example images", () => {
     const html = render();
     expect(html).toContain(entry.text);

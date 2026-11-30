@@ -6,6 +6,7 @@ import { weatherEnabled } from "./weather";
 import { musicEnabled } from "./music";
 import { entriesChanged } from "./core/domain";
 import { artProfileView } from "./core/art-profile";
+import { GENERATION_MAX_ATTEMPTS } from "../lib/generation-limits";
 
 export type Row = Record<string, any>;
 // entry_snapshot is read only to compute entriesChanged; it never goes into a response.
@@ -42,11 +43,14 @@ export async function artworkSongs(db: SupabaseClient, scope: "own" | string[]) 
   }
 }
 export function artworkView(row: Row, entries: Row[], imageUrl: string | null, song: ReturnType<typeof songView> = null) {
+  const canRetry = row.attempts < GENERATION_MAX_ATTEMPTS && (row.status === "failed" || row.status === "ready");
+  const error = canRetry && row.status === "failed" && /3회를 모두|최대 3회|총 3회|(?:생성(?: 시도)?|다시 시도) 횟수를 모두/.test(row.error_message ?? "")
+    ? "그림을 완성하지 못했어요. 다시 시도할 수 있어요." : row.error_message;
   return { id: row.id, date: row.artwork_date, scene: row.scene ?? "day", style: toStyle(row.art_style),
     summary: row.scene_summary ?? "", tags: row.tags ?? [], entries: entries.map(entryView), imageUrl, imageError: Boolean(row.image_path && !imageUrl),
     status: row.status, phase: row.status === "processing" ? (row.image_prompt ? "drawing" : "summarizing") : row.status,
-    error: row.error_message, attempts: row.attempts, requestId: row.last_request_id ?? null,
-    canRetry: row.attempts < 3 && (row.status === "failed" || row.status === "ready"),
+    error, attempts: row.attempts, maxAttempts: GENERATION_MAX_ATTEMPTS, requestId: row.last_request_id ?? null,
+    canRetry,
     entriesChanged: entriesChanged(row.entry_snapshot, entries.map(e => e.content)), song, mood: null, frame: row.frame ?? "basic" };
 }
 export async function signImages(db: SupabaseClient, rows: Row[], ttl = 3600) {

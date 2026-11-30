@@ -18,6 +18,7 @@ import { useJournalToday } from "@/lib/use-journal-today";
 import { canChooseExhibitionArtwork } from "@/lib/exhibition-selection";
 import { FRAMES, dayWeathers, frameOf } from "@/lib/frames";
 import { styleOf, withParticle } from "@/lib/styles";
+import { GENERATION_MAX_ATTEMPTS } from "@/lib/generation-limits";
 import s from "./detail.module.css";
 
 export default function DetailPage() {
@@ -40,6 +41,7 @@ function Detail({ date, today }) {
   const router = useRouter();
   const { db, toggleExhibit, applyArtwork, requestSong, voteSong, refresh, exhibitionSaving, addEntry, editEntry, removeEntry, flushEntries, setFrame, journalComposers, setJournalComposer, isCurrentSession } = useStore();
   const art = db.artworks[date];
+  const maxAttempts = art?.maxAttempts ?? GENERATION_MAX_ATTEMPTS;
   const entries = [...(art?.entries ?? db.drafts[date] ?? [])].sort(byTime);
   const [saving, setSaving] = useState(false);
   const [redrawing, setRedrawing] = useState(false);
@@ -125,7 +127,7 @@ function Detail({ date, today }) {
     if (entrySaving || writing.current || redrawing || removing || connecting || (art && !art.canRetry) || (!entries.length && !draft.trim()) || (editingId && !draft.trim())) return;
     const style = db.profile?.style ?? art?.style;
     if (art && !confirm(
-      `${withParticle(style)} ${art.status === "failed" ? "다시 시도할까요?" : "다시 그릴까요?"}\n${draft.trim() ? "입력 중인 조각을 먼저 저장해요. " : art.entriesChanged ? "지금의 조각으로 새로 그려요. " : ""}이날 그림은 실패를 포함해 총 3회까지 생성할 수 있어요. 새 그림이 완성되면 바뀝니다.`,
+      `${withParticle(style)} ${art.status === "failed" ? "다시 시도할까요?" : "다시 그릴까요?"}\n${draft.trim() ? "입력 중인 조각을 먼저 저장해요. " : art.entriesChanged ? "지금의 조각으로 새로 그려요. " : ""}이날 그림은 실패를 포함해 총 ${maxAttempts}회까지 생성할 수 있어요. 새 그림이 완성되면 바뀝니다.`,
     )) return;
     setOpenId(null);
     setRedrawing(true);
@@ -291,8 +293,8 @@ function Detail({ date, today }) {
           {art?.entriesChanged && ["ready", "failed"].includes(art.status) && (
             <p className={s.changed} role="status">
               {art.canRetry
-                ? `조각이 바뀌었어요. 다시 그리면 지금의 조각으로 새 그림을 그려요. (남은 횟수 ${3 - art.attempts}회)`
-                : "조각이 바뀌었어요. 이날 그림은 3회를 모두 그려서 그림은 그대로 남아요."}
+                ? `조각이 바뀌었어요. 다시 그리면 지금의 조각으로 새 그림을 그려요. (남은 횟수 ${Math.max(0, maxAttempts - art.attempts)}회)`
+                : `조각이 바뀌었어요. 이날 그림은 ${maxAttempts}회를 모두 그려서 그림은 그대로 남아요.`}
             </p>
           )}
           {entries.map((e) => {

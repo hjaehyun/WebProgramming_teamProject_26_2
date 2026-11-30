@@ -141,6 +141,16 @@ describe("journal date pages without an artwork", () => {
     expect(html).toMatch(/<button[^>]*disabled=""[^>]*>다시 그리기<\/button>/);
   });
 
+  test.each([[3, true, "남은 횟수 17회"], [20, false, "20회를 모두 그려서"]])("redraw guidance uses the API limit after %s attempts", (attempts, canRetry, message) => {
+    mocks.store.mockReturnValue(state({ artworks: { [date]: {
+      date, status: "ready", style: "water", frame: "basic", entries: [entry], tags: [], summary: "산책", scene: "park",
+      attempts, maxAttempts: 20, canRetry, entriesChanged: true,
+    } } }));
+    const html = renderToStaticMarkup(createElement(DetailPage));
+    expect(html).toContain(message);
+    expect(html).not.toContain("3회를 모두 그려서");
+  });
+
   test("the calendar exposes empty past dates, labels drafts and leaves future dates unlinked", () => {
     mocks.store.mockReturnValue(state({ drafts: { [date]: [entry] } }));
     const html = renderToStaticMarkup(createElement(GalleryPage));
