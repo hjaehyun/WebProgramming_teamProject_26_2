@@ -10,6 +10,7 @@ import { validJournalDate } from "@/lib/journal-calendar";
 import { useJournalToday } from "@/lib/use-journal-today";
 import { useConnection } from "@/lib/connection-client";
 import { useStore } from "@/lib/store";
+import { GENERATION_MAX_ATTEMPTS } from "@/lib/generation-limits";
 import s from "./connection.module.css";
 
 const working = item => item && ["queued", "processing"].includes(item.status);
@@ -55,6 +56,7 @@ function Connection({ date, today }) {
   const personal = db.artworks[date];
   const entries = personal?.entries ?? db.drafts[date] ?? [];
   const result = payload?.connection;
+  const maxAttempts = result?.maxAttempts ?? payload?.maxAttempts ?? GENERATION_MAX_ATTEMPTS;
   const busy = posting || working(result);
   const hasEntries = payload?.hasEntries ?? entries.length > 0;
   const consent = payload?.consent ?? !!db.profile?.consent;
@@ -89,7 +91,7 @@ function Connection({ date, today }) {
             {!loading && payload && !payload.enabled && <p className={s.blocked}>하루연결 서비스를 준비하고 있어요.</p>}
             {payload?.retryAt && <p className={s.blocked}><time dateTime={payload.retryAt}>{timestamp(payload.retryAt)}</time> 이후 재시도할 수 있어요. (한국 시간)</p>}
           </>}
-          <p className={s.limit}>{result ? `이날 ${result.attempts ?? 0} / ${result.maxAttempts ?? 3}회 사용 · ` : ""}일기 날짜마다 실패를 포함해 최대 3회 연결해요.</p>
+          <p className={s.limit}>{result ? `이날 ${result.attempts ?? 0} / ${maxAttempts}회 사용 · ` : ""}일기 날짜마다 실패를 포함해 최대 {maxAttempts}회 연결해요.</p>
           {regenerate && <p className={s.cacheNote}>저장된 결과예요. 다시 연결하면 일기 날짜 기준의 범위에서 새로 찾아요.</p>}
         </>}
       </section>);

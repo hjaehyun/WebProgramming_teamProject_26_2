@@ -77,6 +77,27 @@ beforeEach(()=>{
 afterEach(()=>{vi.unstubAllGlobals();vi.unstubAllEnvs();});
 
 describe("authenticated API boundaries",()=>{
+  test.each([3,19,20,21])("dashboard exposes the expanded artwork allowance at %i used attempts",async attempts=>{
+    for(const status of ["ready","failed"]) {
+      Object.assign(f.tables.daily_artworks[0],{status,attempts});
+      const response=await me();
+      expect(response.status).toBe(200);
+      expect((await response.json()).artworks[date]).toMatchObject({attempts,maxAttempts:20,canRetry:attempts<20});
+    }
+  });
+  test.each(["이날 그림은 3회를 모두 그렸어요.","생성이 중단됐어요. 다시 시도 횟수를 모두 사용했어요."])("previously exhausted artwork copy offers retry under the expanded allowance (%s)",async previousError=>{
+    const artwork=f.tables.daily_artworks[0];
+    Object.assign(artwork,{status:"failed",attempts:3,error_message:previousError});
+    let result=(await (await me()).json()).artworks[date];
+    expect(result).toMatchObject({attempts:3,maxAttempts:20,canRetry:true,error:"그림을 완성하지 못했어요. 다시 시도할 수 있어요."});
+    expect(artwork.error_message).toBe(previousError);
+    artwork.error_message="AI 전송 동의가 필요해요.";
+    result=(await (await me()).json()).artworks[date];
+    expect(result.error).toBe("AI 전송 동의가 필요해요.");
+    artwork.attempts=20;artwork.error_message="이날 그림의 생성 횟수를 모두 사용했어요.";
+    result=(await (await me()).json()).artworks[date];
+    expect(result).toMatchObject({canRetry:false,error:artwork.error_message});
+  });
   test("private dashboard identifies the authenticated owner for session-only draft isolation",async()=>{
     const response=await me();
     expect(response.status).toBe(200);

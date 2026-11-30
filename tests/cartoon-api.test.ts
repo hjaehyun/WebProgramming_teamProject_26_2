@@ -71,9 +71,13 @@ describe("cartoon request eligibility", () => {
     expect(cartoonCanRequest(null, date, new Date("invalid"))).toBe(false);
   });
 
-  test("respects retry deadlines, ten-minute leases, completed outcomes and the three-attempt cap", () => {
+  test("respects retry deadlines, ten-minute leases, completed outcomes and the twenty-attempt cap", () => {
     expect(cartoonCanRequest({ status: "queued", attempts: 0 }, date, now)).toBe(true);
-    for (const status of ["queued", "processing", "failed", "unavailable"]) expect(cartoonCanRequest({ status, attempts: 3, claimed_at: "2026-11-25T09:00:00Z", retry_after: "2026-11-25T09:00:00Z" }, date, now)).toBe(false);
+    for (const status of ["queued", "processing", "failed", "unavailable"]) {
+      const row = { status, claimed_at: "2026-11-25T09:00:00Z", retry_after: "2026-11-25T09:00:00Z" };
+      for (const attempts of [3, 19]) expect(cartoonCanRequest({ ...row, attempts }, date, now)).toBe(true);
+      for (const attempts of [20, 21]) expect(cartoonCanRequest({ ...row, attempts }, date, now)).toBe(false);
+    }
     expect(cartoonCanRequest({ status: "ready", attempts: 1 }, date, now)).toBe(false);
     expect(cartoonCanRequest({ status: "processing", attempts: 1, claimed_at: new Date(now.getTime() - 10 * 60_000).toISOString() }, date, now)).toBe(false);
     expect(cartoonCanRequest({ status: "processing", attempts: 1, claimed_at: new Date(now.getTime() - 10 * 60_000 - 1).toISOString() }, date, now)).toBe(true);
@@ -91,7 +95,9 @@ describe("cartoon request eligibility", () => {
     expect(cartoonCanRequest({ ...row, retry_after: new Date(now.getTime() + 1).toISOString() }, date, now)).toBe(false);
     expect(cartoonCanRequest({ ...row, retry_after: now.toISOString() }, date, now)).toBe(true);
     expect(cartoonCanRequest({ ...row, retry_after: "invalid" }, date, now)).toBe(false);
-    expect(cartoonCanRequest({ ...row, attempts: 3, retry_after: null }, date, now)).toBe(false);
+    expect(cartoonCanRequest({ ...row, attempts: 3, retry_after: null }, date, now)).toBe(true);
+    expect(cartoonCanRequest({ ...row, attempts: 19, retry_after: null }, date, now)).toBe(true);
+    expect(cartoonCanRequest({ ...row, attempts: 20, retry_after: null }, date, now)).toBe(false);
   });
 });
 
@@ -143,7 +149,7 @@ describe("cartoon API boundaries and background scheduling", () => {
 
   test("past ready editions stay unchanged and exhausted past attempts schedule no work", async () => {
     for (const status of ["ready", "unavailable", "failed"]) {
-      f.setRow({ cartoon_date: "2026-11-24", status, attempts: 3, sources: [] });
+      f.setRow({ cartoon_date: "2026-11-24", status, attempts: 20, sources: [] });
       const response = await post({ date: "2026-11-24" });
       expect(response.status).toBe(200);
       expect(await response.json()).toMatchObject({ canRequest: false, cartoon: { date: "2026-11-24", status } });
@@ -214,7 +220,7 @@ describe("cartoon public DTO", () => {
       selected_at: now.toISOString(), selection_audit: { version: "2", date, cutoff: now.toISOString(), ranking: "PRIVATE_RANKING" }, completed_at: now.toISOString(), error_message: null, entry_snapshot: "PRIVATE_JOURNAL", user_id: "PRIVATE_USER", created_at: "INTERNAL_CREATED_AT" });
     const response = await get(); expect(response.status).toBe(200); const payload = await response.json();
     expect(Object.keys(payload.cartoon).sort()).toEqual(["date", "status", "stage", "headline", "summary", "selectionReason", "selectionMethod", "caption", "sources", "imageUrl", "imageError", "selectedAt", "cutoff", "completedAt", "error", "attempts", "maxAttempts"].sort());
-    expect(payload.cartoon).toMatchObject({ attempts: 2, maxAttempts: 3, cutoff: now.toISOString() });
+    expect(payload.cartoon).toMatchObject({ attempts: 2, maxAttempts: 20, cutoff: now.toISOString() });
     const serialized = JSON.stringify(payload);
     for (const privateValue of ["image_path", "image_prompt", "claim_token", "claimed_at", "entry_snapshot", "user_id", "selection_audit", "PRIVATE_RANKING", "INTERNAL_PROMPT", "INTERNAL_CLAIM", "PRIVATE_JOURNAL", "PRIVATE_USER", "INTERNAL_CREATED_AT"]) expect(serialized).not.toContain(privateValue);
     expect(f.tables).toEqual(["daily_cartoons", "daily_cartoons"]);
@@ -291,7 +297,7 @@ describe("cartoon public DTO", () => {
   });
 
   test("an exhausted stale past job is presented as a terminal failure", async () => {
-    f.setRow({ cartoon_date: "2026-11-24", status: "processing", attempts: 3, claimed_at: "2026-11-24T10:00:00Z" });
+    f.setRow({ cartoon_date: "2026-11-24", status: "processing", attempts: 20, claimed_at: "2026-11-24T10:00:00Z" });
     const payload = await cartoonPayload(f.admin as never, "2026-11-24", now);
     expect(payload).toMatchObject({ canRequest: false, cartoon: { status: "failed", retryAt: null } });
   });

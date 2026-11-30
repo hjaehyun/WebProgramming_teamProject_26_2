@@ -56,7 +56,7 @@ function fixture() {
   const ready = (overrides: Row = {}) => {
     const row = { id: connectionId, user_id: userId, entry_date: date, status: "ready", stage: "drawing", attempts: 1,
       input_fingerprint: "current-version", image_path: `${userId}/connection-${connectionId}/${token}.png`, topics: ["coding"],
-      headline: "공개 뉴스", sources: [], entry_snapshot: input.entry_snapshot, image_prompt: "private provider prompt", claim_token: token, ...overrides };
+      headline: "공개 뉴스", sources: [], error_message: null as string | null, entry_snapshot: input.entry_snapshot, image_prompt: "private provider prompt", claim_token: token, ...overrides };
     rows.push(row); return row;
   };
   return { rows, deleted, input, admin, sign, profile, rpc, ready };
@@ -100,7 +100,7 @@ describe("private connection API", () => {
   });
   test("reading an unrequested day never starts AI work", async () => {
     const r = await get(); expect(r.status).toBe(200);
-    expect(await r.json()).toMatchObject({ date, today, hasEntries: true, canRequest: true, connection: null });
+    expect(await r.json()).toMatchObject({ date, today, hasEntries: true, canRequest: true, maxAttempts: 20, connection: null });
     expect(f.rpc).not.toHaveBeenCalled(); expect(background).toEqual([]);
   });
   test("explicit request delegates ownership to the user RPC and only schedules after response", async () => {
@@ -113,7 +113,7 @@ describe("private connection API", () => {
     await background[0](); expect(mocks.worker).toHaveBeenCalledWith(connectionId);
   });
   test("existing queued work resumes on read without another request or generation allowance", async () => {
-    f.ready({ status: "queued", stage: "drawing", attempts: 3 });
+    f.ready({ status: "queued", stage: "drawing", attempts: 20 });
     const r = await get(); expect(r.status).toBe(200); expect(background).toHaveLength(1);
     expect(f.rpc).not.toHaveBeenCalled(); expect((await r.json()).canRequest).toBe(false);
   });
@@ -176,7 +176,7 @@ describe("private connection API", () => {
     expect(payload.connection.status).toBe("ready"); expect(background).toEqual([]); expect(f.rpc).not.toHaveBeenCalled();
   });
   test("deleted-day attempts still prevent resetting the generation budget", async () => {
-    f.deleted.push({ user_id: userId, entry_date: date, attempts: 3 });
+    f.deleted.push({ user_id: userId, entry_date: date, attempts: 20 });
     const payload = await (await get()).json(); expect(payload).toMatchObject({ hasEntries: true, canRequest: false });
   });
   test("RPC business errors are returned without starting a worker", async () => {
@@ -194,6 +194,43 @@ describe("private connection API", () => {
 
 describe("connection request controls", () => {
   const input = { enabled: true, consent: true, hasEntries: true, attempts: 1 };
+  test.each([3, 19, 20, 21])("uses the same twenty-attempt cap for first requests, failures and refreshes (%i used)", attempts => {
+    for (const row of [null, { status: "failed", retry_after: now.toISOString() }]) {
+      expect(connectionControls(row, { ...input, attempts }, now).canRequest).toBe(attempts < 20);
+    }
+    for (const status of ["ready", "no_match"]) {
+      const controls = connectionControls({ status }, { ...input, attempts }, now);
+      expect(controls.canRequest).toBe(false);
+      expect(controls.canRefresh).toBe(attempts < 20);
+      if (attempts >= 20) expect(controls.blockedReason).toContain("총 20회");
+    }
+  });
+  test.each([3, 19])("deleted-day attempts below the expanded cap can request again (%i used)", async attempts => {
+    f.deleted.push({ user_id: userId, entry_date: date, attempts });
+    const payload = await (await get()).json();
+    expect(payload).toMatchObject({ canRequest: true, maxAttempts: 20, connection: null });
+  });
+  test("a stored result publishes its actual allowance without changing its usage", async () => {
+    f.ready({ attempts: 19 });
+    const payload = await (await get()).json();
+    expect(payload).toMatchObject({ canRefresh: true, maxAttempts: 20, connection: { attempts: 19, maxAttempts: 20 } });
+  });
+  test.each(["이날의 하루연결 생성 횟수를 모두 사용했어요.", "이날의 하루연결은 실패를 포함해 총 3회까지 만들 수 있어요."])("previously exhausted failures offer another attempt after their cooldown (%s)", async error_message => {
+    const row = f.ready({ status: "failed", attempts: 3, retry_after: new Date(now.getTime() - 60_000).toISOString(), error_message });
+    const payload = await (await get()).json();
+    expect(payload).toMatchObject({ canRequest: true, connection: { attempts: 3, maxAttempts: 20,
+      error: "하루연결을 완성하지 못했어요. 다시 시도할 수 있어요." } });
+    expect(row.error_message).toBe(error_message);
+  });
+  test("keeps exhausted copy at the new cap and preserves consent errors", async () => {
+    const error_message = "이날의 하루연결 생성 횟수를 모두 사용했어요.";
+    const row = f.ready({ status: "failed", attempts: 20, retry_after: now.toISOString(), error_message });
+    expect(await (await get()).json()).toMatchObject({ canRequest: false, connection: { error: error_message } });
+    row.attempts = 3; row.error_message = "AI 전송 동의를 철회해 연결 작업이 취소됐어요.";
+    expect(await (await get()).json()).toMatchObject({ connection: { error: row.error_message } });
+    f.profile.ai_consent_at = null; row.error_message = error_message;
+    expect(await (await get()).json()).toMatchObject({ canRequest: false, connection: { error: error_message } });
+  });
   test("failure cooldown and cancelled active leases block another request", () => {
     expect(connectionControls({ status: "failed", retry_after: new Date(now.getTime() + 1000).toISOString() }, input, now).canRequest).toBe(false);
     expect(connectionControls({ status: "failed", retry_after: now.toISOString() }, input, now).canRequest).toBe(true);
@@ -201,7 +238,7 @@ describe("connection request controls", () => {
     expect(connectionControls({ status: "cancelled", claimed_at: new Date(now.getTime() - 600_001).toISOString() }, input, now).canRequest).toBe(true);
   });
   test("a final interrupted claim is displayed as failed instead of polling forever", async () => {
-    f.ready({ status: "processing", attempts: 3, claimed_at: new Date(now.getTime() - 600_001).toISOString() });
+    f.ready({ status: "processing", attempts: 20, claimed_at: new Date(now.getTime() - 600_001).toISOString() });
     const { payload, workId } = await connectionPayload(f.admin as any, userId, date, true, now);
     expect(payload.connection!.status).toBe("failed"); expect(payload.canRequest).toBe(false); expect(workId).toBe(connectionId);
   });

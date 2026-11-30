@@ -4,10 +4,10 @@ import { aiConfigured, illustrate } from "./core/ai";
 import { seoulDate } from "./core/domain";
 import { adminClient } from "./core/supabase/server";
 import { CONNECTION_TOPICS, connectionNewsWindow, extractConnectionTopics, selectConnectionNews, type ConnectionTopic } from "./connection-news";
+import { GENERATION_MAX_ATTEMPTS, NEWS_RETRY_MS } from "../lib/generation-limits";
 
 type Row = Record<string, any>;
 const LEASE_MS = 10 * 60_000;
-const RETRY_MS = 5 * 60_000;
 const columns = "id,user_id,entry_date,status,stage,input_fingerprint,topics,headline,summary,connection_reason,caption,sources,image_path,selected_at,news_from,news_to,completed_at,error_message,attempts,retry_after,claimed_at";
 export const CONNECTION_BUCKET = "artworks";
 export function connectionsEnabled() { return process.env.DAILY_CONNECTION_ENABLED !== "false" && aiConfigured(); }
@@ -34,7 +34,7 @@ export function connectionControls(row: Row | null, input: { enabled: boolean; c
   else if (row?.status === "cancelled" && fresh(row, now)) {
     blockedReason = "취소한 작업을 정리하고 있어요. 잠시 후 다시 시도해 주세요.";
     retryAt = new Date(Date.parse(row.claimed_at) + LEASE_MS + 1000).toISOString();
-  } else if (input.attempts >= 3) blockedReason = "이날의 하루연결은 실패를 포함해 총 3회까지 만들 수 있어요.";
+  } else if (input.attempts >= GENERATION_MAX_ATTEMPTS) blockedReason = `이날의 하루연결은 실패를 포함해 총 ${GENERATION_MAX_ATTEMPTS}회까지 만들 수 있어요.`;
   else if (row?.status === "failed" && row.retry_after && Date.parse(row.retry_after) > now.getTime()) {
     blockedReason = "잠시 후 다시 연결할 수 있어요."; retryAt = row.retry_after;
   }
@@ -55,9 +55,12 @@ export async function connectionPayload(db: SupabaseClient, userId: string, date
   const window = connectionNewsWindow(date, now);
   const hasEntries = Array.isArray(input.data?.entry_snapshot) && input.data.entry_snapshot.length > 0;
   const enabled = connectionsEnabled();
-  const exhausted = Boolean(row?.status === "processing" && !fresh(row, now) && row.attempts >= 3);
+  const exhausted = Boolean(row?.status === "processing" && !fresh(row, now) && row.attempts >= GENERATION_MAX_ATTEMPTS);
   const viewRow = exhausted ? { ...row, status: "failed" } : row;
   const controls = connectionControls(viewRow, { enabled, consent, hasEntries, attempts: row?.attempts ?? deleted.data?.attempts ?? 0 }, now);
+  const error = row?.status === "failed" && controls.canRequest
+    && /3회를 모두|최대 3회|총 3회|(?:생성(?: 시도)?|다시 시도) 횟수를 모두/.test(row.error_message ?? "")
+    ? "하루연결을 완성하지 못했어요. 다시 시도할 수 있어요." : row?.error_message;
   let imageUrl: string | null = null;
   if (row?.status === "ready" && isConnectionPath(row.image_path, userId, row.id)) {
     const signed = await db.storage.from(CONNECTION_BUCKET).createSignedUrl(row.image_path, 3600);
@@ -69,7 +72,7 @@ export async function connectionPayload(db: SupabaseClient, userId: string, date
     // Only previously requested work is resumed by a GET; it never creates a new connection.
     workId: enabled && consent && row && (row.status === "queued" || (row.status === "processing" && !fresh(row, now))) ? row.id as string : null,
     payload: {
-      today: seoulDate(now), date, enabled, consent, hasEntries, ...window, ...controls,
+      today: seoulDate(now), date, enabled, consent, hasEntries, maxAttempts: GENERATION_MAX_ATTEMPTS, ...window, ...controls,
       dates: (archive.data ?? []).map(r => r.entry_date as string),
       connection: row ? {
         id: row.id, date: row.entry_date, status: viewRow!.status, stage: row.stage, topics,
@@ -78,8 +81,8 @@ export async function connectionPayload(db: SupabaseClient, userId: string, date
         selectedAt: row.selected_at, newsFrom: row.selected_at ? row.news_from : window.newsFrom,
         newsTo: row.selected_at ? row.news_to : window.newsTo, completedAt: row.completed_at,
         rangeChanged: ["ready", "no_match"].includes(row.status) && !matchesNewsWindow(row, now),
-        attempts: row.attempts, maxAttempts: 3, sourceChanged: input.data?.input_fingerprint !== row.input_fingerprint,
-        error: exhausted ? "연결 작업이 중단됐고 이날의 생성 횟수를 모두 사용했어요." : row.error_message,
+        attempts: row.attempts, maxAttempts: GENERATION_MAX_ATTEMPTS, sourceChanged: input.data?.input_fingerprint !== row.input_fingerprint,
+        error: exhausted ? "연결 작업이 중단됐고 이날의 생성 횟수를 모두 사용했어요." : error,
       } : null,
     },
   };
@@ -175,9 +178,9 @@ export async function processConnection(id?: string) {
         await releaseCancelled();
         return { processed: true, status: state.data?.status ?? "superseded" };
       }
-      const failed = await update({ status: "failed", retry_after: new Date(Date.now() + RETRY_MS).toISOString(), claimed_at: null,
+      const failed = await update({ status: "failed", retry_after: new Date(Date.now() + NEWS_RETRY_MS).toISOString(), claimed_at: null,
         entry_snapshot: [], artwork_summary: null, artwork_tags: [],
-        error_message: job.attempts >= 3 ? "이날의 하루연결 생성 횟수를 모두 사용했어요." : "뉴스 확인이나 그림 생성이 지연되고 있어요. 5분 뒤 다시 시도해 주세요." });
+        error_message: job.attempts >= GENERATION_MAX_ATTEMPTS ? "이날의 하루연결 생성 횟수를 모두 사용했어요." : `뉴스 확인이나 그림 생성이 지연되고 있어요. ${NEWS_RETRY_MS / 1000}초 뒤 다시 시도해 주세요.` });
       if (failed.error || !failed.data) throw failed.error ?? new Error("Connection transition superseded");
       if (uploaded && failed.data.image_path !== path) await removeOwn(path);
       console.warn("[connection] phase failed", { stage: job.stage, attempt: job.attempts });

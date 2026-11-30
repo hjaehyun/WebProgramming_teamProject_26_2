@@ -4,10 +4,10 @@ import { aiConfigured, illustrate } from "./core/ai";
 import { dateSchema, seoulDate } from "./core/domain";
 import { adminClient } from "./core/supabase/server";
 import { planCartoonNews, selectCartoonNews, type CartoonSelection } from "./cartoon-news";
+import { GENERATION_MAX_ATTEMPTS, NEWS_RETRY_MS } from "../lib/generation-limits";
 
 export const CARTOON_BUCKET = "news-cartoons";
 const LEASE_MS = 10 * 60_000;
-const RETRY_MS = 15 * 60_000;
 const NEWS_BUDGET_MS = 100_000;
 const columns = "cartoon_date,status,stage,headline,summary,selection_reason,caption,sources,image_path,selected_at,selection_audit,completed_at,error_message,attempts,retry_after,claimed_at";
 type Row = Record<string, any>;
@@ -53,7 +53,7 @@ export function cartoonCanRequest(row: Row | null, date: string, now = new Date(
   if (!cartoonsEnabled() || !dateSchema.safeParse(date).success || !Number.isFinite(now.getTime())
     || date < "0001-01-01" || date > seoulDate(now) || now.getTime() < Date.parse(cartoonAvailableAt(date))) return false;
   if (!row) return true;
-  if (row.attempts >= 3 || row.status === "ready") return false;
+  if (row.attempts >= GENERATION_MAX_ATTEMPTS || row.status === "ready") return false;
   if (row.status === "processing") return Boolean(row.claimed_at && Date.parse(row.claimed_at) < now.getTime() - LEASE_MS);
   if (row.status === "failed") return Boolean(row.retry_after && Date.parse(row.retry_after) <= now.getTime());
   if (row.status === "unavailable") return row.retry_after == null || Date.parse(row.retry_after) <= now.getTime();
@@ -73,7 +73,7 @@ export async function cartoonPayload(db: SupabaseClient, date: string, now = new
     if (!signed.error) imageUrl = signed.data?.signedUrl ?? null;
   }
   const stale = row && (!row.claimed_at || Date.parse(row.claimed_at) < now.getTime() - LEASE_MS);
-  const expired = row && stale && ["queued", "processing"].includes(row.status) && row.attempts >= 3;
+  const expired = row && stale && ["queued", "processing"].includes(row.status) && row.attempts >= GENERATION_MAX_ATTEMPTS;
   return {
     today: seoulDate(now), enabled: cartoonsEnabled(), availableAt: cartoonAvailableAt(date),
     canRequest: cartoonCanRequest(row, date, now),
@@ -83,8 +83,8 @@ export async function cartoonPayload(db: SupabaseClient, date: string, now = new
       headline: row.headline, summary: row.summary, selectionReason: row.selection_reason, selectionMethod: selectionMethod(row, date),
       caption: row.caption, sources: row.sources ?? [], imageUrl,
       imageError: Boolean(row.status === "ready" && row.image_path && !imageUrl),
-      selectedAt: row.selected_at, cutoff: coverageCutoff(row, date), completedAt: row.completed_at, retryAt: row.attempts < 3 ? row.retry_after : null,
-      attempts: row.attempts, maxAttempts: 3,
+      selectedAt: row.selected_at, cutoff: coverageCutoff(row, date), completedAt: row.completed_at, retryAt: row.attempts < GENERATION_MAX_ATTEMPTS ? row.retry_after : null,
+      attempts: row.attempts, maxAttempts: GENERATION_MAX_ATTEMPTS,
       error: expired ? "이날의 만평 생성이 중단됐어요. 생성 시도 횟수를 모두 사용했어요." : row.error_message,
     } : null,
   };
@@ -123,7 +123,7 @@ export async function processDailyCartoon(date = seoulDate(), retryUnavailable =
         selection = result.selection;
         if (!selection) {
           const unavailable = await update({ status: "unavailable", selection_audit: result.audit, completed_at: new Date().toISOString(),
-            retry_after: job.attempts < 3 ? new Date(Date.now() + RETRY_MS).toISOString() : null,
+            retry_after: job.attempts < GENERATION_MAX_ATTEMPTS ? new Date(Date.now() + NEWS_RETRY_MS).toISOString() : null,
             error_message: "선택한 날짜의 방송 첫 뉴스와 다른 주요 기사까지 살펴봤지만, 날짜와 출처를 확인할 수 있는 주요 뉴스를 선정하지 못했어요." });
           if (unavailable.error) throw unavailable.error;
           return { processed: true, status: unavailable.data ? "unavailable" : "superseded" };
@@ -164,9 +164,9 @@ export async function processDailyCartoon(date = seoulDate(), retryUnavailable =
       if (current.data.status === "ready" || current.data.claim_token !== job.claim_token || current.data.status !== "processing") {
         return { processed: true, status: current.data.status };
       }
-      const failed = await update({ status: "failed", retry_after: new Date(Date.now() + RETRY_MS).toISOString(),
-        error_message: job.attempts >= 3 ? "이날의 만평을 완성하지 못했어요. 생성 시도 횟수를 모두 사용했어요."
-          : "뉴스 확인 또는 그림 생성이 잠시 지연되고 있어요. 15분 뒤 다시 시도할 수 있어요." });
+      const failed = await update({ status: "failed", retry_after: new Date(Date.now() + NEWS_RETRY_MS).toISOString(),
+        error_message: job.attempts >= GENERATION_MAX_ATTEMPTS ? "이날의 만평을 완성하지 못했어요. 생성 시도 횟수를 모두 사용했어요."
+          : `뉴스 확인 또는 그림 생성이 잠시 지연되고 있어요. ${NEWS_RETRY_MS / 1000}초 뒤 다시 시도할 수 있어요.` });
       if (failed.error || !failed.data) throw new Error("Cartoon failure transition unavailable");
       if (uploaded && current.data.image_path !== path) await db.storage.from(CARTOON_BUCKET).remove([path]);
       console.warn("[cartoon] failed", { date: job.cartoon_date, phase, attempt: job.attempts });

@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { TopBar } from "@/components/ui";
+import { CURATION_DAILY_LIMIT, GENERATION_MAX_ATTEMPTS } from "@/lib/generation-limits";
 import s from "../legal.module.css";
 
 export const metadata = { title: "서비스 약관 · 하루조각" };
@@ -11,7 +12,7 @@ export default function TermsPage() {
     <div className="app">
       <TopBar title="서비스 약관" back="/" />
       <main className={`scroll ${s.main}`}>
-        <p className={s.meta}>시행일 2026년 11월 10일</p>
+        <p className={s.meta}>시행일 2026년 11월 30일</p>
 
         <h2>1. 서비스</h2>
         <p>
@@ -49,7 +50,9 @@ export default function TermsPage() {
 
         <h2>5. 이용 한도와 변경</h2>
         <ul>
-          <li>그림 생성은 기록 날짜별로 실패와 다시 그리기를 포함해 총 3회, 큐레이터는 한국 시간 기준 하루 8회까지 이용할 수 있어요. 생성에 실패하면 상태를 표시하고 가능한 경우 다시 시도할 수 있어요.</li>
+          <li>개인 그림과 하루연결은 각각 사용자별 기록 날짜마다 실패와 다시 생성을 포함해 총 {GENERATION_MAX_ATTEMPTS}회까지 이용할 수 있어요. 날짜가 바뀌어도 같은 기록 날짜의 사용 횟수는 초기화되지 않아요.</li>
+          <li>하루만평은 뉴스 날짜마다 모든 사용자가 함께 보는 한 장을 만들며, 실패를 포함해 총 {GENERATION_MAX_ATTEMPTS}회까지 시도해요. 완성된 만평은 함께 재사용해요.</li>
+          <li>큐레이터는 사용자별 한국 시간 기준 하루 {CURATION_DAILY_LIMIT}회까지 이용할 수 있어요. 생성에 실패하면 상태를 표시하고 가능한 경우 다시 시도할 수 있어요.</li>
           <li>수업 프로젝트라 기능이 바뀌거나 학기 이후 서비스가 끝날 수 있어요. 끝나기 전에 미리 알릴게요</li>
         </ul>
 

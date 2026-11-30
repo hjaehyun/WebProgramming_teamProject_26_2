@@ -9,6 +9,7 @@ import { longDate } from "@/lib/date";
 import { useStore } from "@/lib/store";
 import { useEdition, validCartoonDate as validDate } from "@/lib/cartoon-client";
 import { useJournalToday } from "@/lib/use-journal-today";
+import { GENERATION_MAX_ATTEMPTS } from "@/lib/generation-limits";
 import s from "./cartoon.module.css";
 
 const pending = cartoon => cartoon && ["queued", "processing"].includes(cartoon.status);
@@ -186,7 +187,7 @@ function Edition({ requestedDate, today, autoRequested }) {
 function CartoonStatus({ cartoon, loading, posting, enabled, beforeAvailable, isToday, canRequest, onRequest }) {
   const working = posting || pending(cartoon);
   const drawing = cartoon?.stage === "drawing";
-  const exhausted = Number.isFinite(cartoon?.attempts) && cartoon.attempts >= (cartoon.maxAttempts ?? 3);
+  const exhausted = Number.isFinite(cartoon?.attempts) && cartoon.attempts >= (cartoon.maxAttempts ?? GENERATION_MAX_ATTEMPTS);
   const retryAt = !working && !exhausted && ["failed", "unavailable"].includes(cartoon?.status) && !canRequest ? timestamp(cartoon.retryAt) : null;
   let title = "이날은 발행된 만평이 없어요", detail = "다른 날짜의 지면도 펼쳐보세요.";
   if (loading) { title = "지면을 펼치고 있어요"; detail = "잠시만 기다려 주세요."; }
@@ -200,7 +201,7 @@ function CartoonStatus({ cartoon, loading, posting, enabled, beforeAvailable, is
   return <div className={`${s.emptyPicture} ${working ? s.working : ""}`} role="status" aria-live="polite">
     <span className={s.emptyMark} aria-hidden="true">{working ? "◎" : "✳"}</span><strong>{title}</strong><p>{detail}</p>
     {retryAt && <p className={s.retryTime}><time dateTime={cartoon.retryAt}>{retryAt}</time> 이후 재시도 가능 (한국 시간)</p>}
-    {Number.isFinite(cartoon?.attempts) && <small className={s.attempts}>{cartoon.attempts} / {cartoon.maxAttempts ?? 3}회 사용</small>}
+    {Number.isFinite(cartoon?.attempts) && <small className={s.attempts}>{cartoon.attempts} / {cartoon.maxAttempts ?? GENERATION_MAX_ATTEMPTS}회 사용</small>}
     {working && <div className={s.progress}><span className={!drawing ? s.currentStep : ""}>뉴스 선정</span><i aria-hidden="true" /><span className={drawing ? s.currentStep : ""}>만평 그리기</span></div>}
     {!posting && !loading && !exhausted && canRequest && <button onClick={onRequest}>{cartoon?.status === "unavailable" ? "뉴스 다시 선정하기" : cartoon ? "다시 시도하기" : isToday ? "오늘의 만평 준비하기" : "이날의 만평 준비하기"}</button>}
   </div>;

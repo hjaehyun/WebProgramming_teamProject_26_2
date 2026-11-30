@@ -356,7 +356,8 @@ describe("connection uncertain write recovery", () => {
     const f = fixture({ drawing: true, previousImage: true, finalWrite: "rejected" });
     expect(await processConnection(id)).toEqual({ processed: true, status: "failed" });
     expect(f.row).toMatchObject({ status: "failed", image_path: previousPath, claimed_at: null,
-      retry_after: new Date(now.getTime() + 5 * 60_000).toISOString(), entry_snapshot: [], artwork_summary: null, artwork_tags: [] });
+      retry_after: new Date(now.getTime() + 30_000).toISOString(), entry_snapshot: [], artwork_summary: null, artwork_tags: [] });
+    expect(f.row.error_message).toContain("30초 뒤");
     expect([...f.objects]).toEqual([previousPath]);
     expect(f.remove).toHaveBeenCalledWith([path]);
   });
@@ -387,6 +388,15 @@ describe("connection uncertain write recovery", () => {
     const f = fixture({ drawing: true, finalWrite: "pending" });
     expect(await processConnection(id)).toEqual({ processed: true, status: "failed" });
     expect(f.completeDelayedWrite()).toBe(false); expect(f.objects.size).toBe(0);
+  });
+
+  test.each([3, 19, 20])("provider failures keep thirty-second retries until the twentieth attempt (%i used)", async attempts => {
+    const f = fixture(); f.row.attempts = attempts;
+    dependencies.selectConnectionNews.mockRejectedValue(new Error("provider failure"));
+    expect(await processConnection(id)).toEqual({ processed: true, status: "failed" });
+    expect(f.row.retry_after).toBe(new Date(now.getTime() + 30_000).toISOString());
+    if (attempts < 20) expect(f.row.error_message).toContain("30초 뒤");
+    else expect(f.row.error_message).toContain("횟수를 모두 사용");
   });
 
   test("provider errors produce fixed copy and content-free logs", async () => {
