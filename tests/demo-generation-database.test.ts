@@ -5,7 +5,7 @@ import { GENERATION_MAX_ATTEMPTS, NEWS_RETRY_MS, CURATION_DAILY_LIMIT } from "..
 
 // Real SQL/roles, but cron and HTTP are inert local substitutes. PGlite serializes its single
 // connection: these checks cover transitions/idempotency, not independent-session contention.
-const migration = "20261129235524_relaxed_demo_generation_limits.sql";
+const migration = "20261130000335_relaxed_demo_generation_limits.sql";
 const alice = "00000000-0000-4000-8000-000000000001";
 const bob = "00000000-0000-4000-8000-000000000002";
 const id = (n: number) => `00000000-0000-4000-8000-${String(100 + n).padStart(12, "0")}`;
