@@ -38,8 +38,20 @@
 .account { display: contents; }
 .danger { display: flex; flex-direction: column; align-items: center; gap: 12px; padding-top: 8px; }
 .dangerLink { border: 0; background: none; padding: 8px; font: inherit; font-size: 13px; color: var(--faint); text-decoration: underline; cursor: pointer; }
-.dangerForm { align-self: stretch; padding: 16px; border: 1px solid #F0CFC6; border-radius: 14px; background: #FDF6F4; }
-.dangerForm p { margin: 0; font-size: 13px; line-height: 1.6; color: var(--ink-2); }
+/* Account deletion opens as its own card just above the bottom navigation (64px + 12px).
+   The page behind stays visible: no dimmed backdrop, the border and shadow set it apart. */
+.deleteDialog { width: min(calc(100vw - 32px), 398px); max-width: none; margin: auto auto 76px; padding: 0; border: 1.5px solid #F0CFC6; border-radius: 18px; background: var(--surface); color: var(--ink); box-shadow: 0 18px 44px rgba(35, 33, 29, .2), 0 2px 6px rgba(35, 33, 29, .08); }
+.deleteDialog::backdrop { background: transparent; }
+.deleteBody { padding: 22px 20px 20px; display: flex; flex-direction: column; gap: 14px; }
+.deleteHead { display: flex; align-items: center; gap: 10px; }
+.deleteHead h2 { margin: 0; font-size: 19px; font-weight: 700; }
+.deleteIcon { width: 36px; height: 36px; flex-shrink: 0; border-radius: 18px; background: #FDF6F4; color: var(--danger); display: flex; align-items: center; justify-content: center; }
+.deleteText { margin: 0; font-size: 13px; line-height: 1.65; color: var(--ink-2); }
+.deleteText strong { color: var(--danger); }
+/* Phone frame on a wide window: the frame stops 24px above the window edge and can be 340px wide. */
+@media (min-width: 768px) and (min-height: 600px) {
+  .deleteDialog { width: 308px; margin-bottom: 100px; }
+}
 .dangerActions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .dangerBtn { background: var(--danger); }
 .dangerBtn:hover { background: #8E1E18; }
@@ -61,5 +73,7 @@
   :global([data-layout="desktop"]) .meta { font-size: 12px; }
   :global([data-layout="desktop"]) .account { grid-column: 2; min-width: 0; display: flex; flex-direction: column; gap: 16px; }
   :global([data-layout="desktop"]) .danger { padding-top: 0; }
+  /* The desktop layout has no bottom navigation, so the card sits in the middle. */
+  :global([data-layout="desktop"]) .deleteDialog { width: 400px; margin: auto; }
   :global([data-layout="desktop"]) .form { padding: 8px 20px 20px; }
 }

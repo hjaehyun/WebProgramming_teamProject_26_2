@@ -8,6 +8,7 @@ import { BottomNav, IconNext, Screen, TopBar } from "@/components/ui";
 import { addDays, todayKey } from "@/lib/date";
 import { useStore } from "@/lib/store";
 import { styleOf } from "@/lib/styles";
+import { DeleteAccountDialog } from "./DeleteAccountDialog";
 import s from "./me.module.css";
 
 export default function MyPage() {
@@ -177,14 +178,7 @@ function Me() {
         </section>
 
         <div className={s.danger}>
-          <button
-            className={s.dangerLink}
-            aria-expanded={open === "delete"}
-            onClick={() => setOpen(open === "delete" ? null : "delete")}
-          >
-            회원탈퇴
-          </button>
-          {open === "delete" && <DeleteForm social={social} onCancel={() => setOpen(null)} />}
+          <DeleteAccountDialog social={social} />
         </div>
         </div>
       </main>
@@ -254,59 +248,6 @@ function PasswordForm({ onDone }) {
       <button className="btn" type="submit" disabled={busy}>
         {busy ? "바꾸는 중…" : "비밀번호 바꾸기"}
       </button>
-    </form>
-  );
-}
-
-function DeleteForm({ social, onCancel }) {
-  const router = useRouter();
-  const { deleteAccount } = useStore();
-  const [password, setPassword] = useState(""); // social accounts type '탈퇴' here instead
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState(null);
-
-  async function submit(e) {
-    e.preventDefault();
-    setBusy(true);
-    try {
-      await deleteAccount(social ? { confirm: password.trim() } : { password });
-      router.replace("/");
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "탈퇴하지 못했어요");
-      setBusy(false);
-    }
-  }
-
-  return (
-    <form className={`${s.form} ${s.dangerForm}`} onSubmit={submit}>
-      <p>
-        탈퇴하면 지금까지 쓴 조각, 그림, 전시가 <strong>모두 지워지고 되돌릴 수 없어요.</strong>
-      </p>
-      <label className="field">
-        {social ? "확인을 위해 '탈퇴'를 입력해 주세요" : "비밀번호 확인"}
-        <input
-          className="input"
-          type={social ? "text" : "password"}
-          autoComplete={social ? "off" : "current-password"}
-          placeholder={social ? "탈퇴" : undefined}
-          required
-          value={password}
-          onChange={(e) => setPassword(e.target.value)}
-        />
-      </label>
-      {error && (
-        <p className={s.error} role="alert">
-          {error}
-        </p>
-      )}
-      <div className={s.dangerActions}>
-        <button type="button" className="btn ghost" onClick={onCancel}>
-          취소
-        </button>
-        <button type="submit" className={`btn ${s.dangerBtn}`} disabled={busy || (social ? password.trim() !== "탈퇴" : !password)}>
-          {busy ? "지우는 중…" : "탈퇴하기"}
-        </button>
-      </div>
     </form>
   );
 }
