@@ -76,7 +76,8 @@ function Profile() {
     try {
       await setProfile({ nick: name, style: picked, consent,
         artProfile: { ...artProfile, occupation: artProfile.occupation.trim(), appearance: artProfile.appearance.trim() },
-        artProfileEnabled: consent && artProfileEnabled });
+        // First setup has one consent: agreeing also turns reflection on. Editing keeps its own switch.
+        artProfileEnabled: consent && (editing ? artProfileEnabled : true) });
       // First setup goes on to the how-to slides; an edit returns to the my page.
       if (isCurrentSession()) router.push(editing ? "/me" : "/guide");
     } catch (e) { if (isCurrentSession()) setSaveError(e.message); }
@@ -188,12 +189,15 @@ function Profile() {
                 <textarea id="art-appearance" value={artProfile.appearance} onChange={event => setArtProfile(previous => ({ ...previous, appearance: singleLineDetails(event.target.value) }))} rows={3} maxLength={200} placeholder="예: 짧은 머리, 둥근 안경" autoComplete="off" disabled={saving} aria-describedby="art-appearance-hint art-appearance-count" />
                 <span id="art-appearance-hint" className={s.fieldHint}>특징은 쉼표로 나눠 적어주세요. 줄바꿈은 띄어쓰기로 바뀌어요.</span>
               </label>
-              <div className={s.applyBox}>
+              {editing ? <div className={s.applyBox}>
                 <label className={s.applyToggle} htmlFor="art-profile-enabled"><input id="art-profile-enabled" type="checkbox" checked={artProfileEnabled} disabled={!consent || saving} onChange={event => setArtProfileEnabled(event.target.checked)} aria-describedby="art-profile-status art-profile-explanation" /><span>내 그림에 반영하기</span></label>
                 <p id="art-profile-status" className={s.applyStatus} role="status"><strong>{consent && artProfileEnabled ? "반영 켜짐" : "반영 꺼짐"}</strong>{consent && artProfileEnabled ? "저장하면 새로 만들거나 다시 그리는 그림부터 적용해요." : "현재 성별·외형 정보는 그림에 반영되지 않아요."}</p>
                 <p id="art-profile-explanation">켜면 입력한 정보를 OpenAI로 보내 내 그림을 그릴 때 참고해요. 이미 완성된 그림은 자동으로 바뀌지 않아요.</p>
                 {(!consent || !artProfileEnabled) && <p className={s.consentHint}>{consent ? "성별 선택만으로는 반영되지 않아요. 위의 ‘내 그림에 반영하기’를 켜고 저장해 주세요." : "반영하려면 아래 ‘AI 전송에 동의해요’를 선택한 뒤, 위의 ‘내 그림에 반영하기’도 켜고 저장해 주세요."}</p>}
-              </div>
+              </div> : <p id="art-profile-onboarding" className={s.onboardingNote}>
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 11v5M12 8h.01" /></svg>
+                <span>아래 AI 전송에 동의하면 입력한 내 모습이 새 그림에 반영돼요. 원하지 않으면 비워 두세요.</span>
+              </p>}
               <p className={s.detailsNote}>입력한 프로필 항목은 공개 전시에 표시되지 않아요. 전시를 공개하면 이 모습이 반영된 그림은 다른 사람도 볼 수 있어요.</p>
             </section>
           </div>
@@ -263,7 +267,7 @@ function Profile() {
             <input id="ai-consent" type="checkbox" checked={consent} disabled={saving} onChange={e => { setConsent(e.target.checked); if (!e.target.checked) setArtProfileEnabled(false); }} aria-describedby="ai-consent-description ai-consent-optional" />
             <span>AI 전송에 동의해요 <span className={s.optional}>(선택)</span></span>
           </label>
-          <p id="ai-consent-description">조각글·작성 시각·저장된 장면 요약과 태그를 OpenAI로 보내 그림·큐레이터 해설·하루연결의 주제를 만들어요. ‘내 그림에 반영하기’를 켠 프로필 정보는 내 그림 생성에도 사용돼요.</p>
+          <p id="ai-consent-description">조각글·작성 시각·저장된 장면 요약과 태그를 OpenAI로 보내 그림·큐레이터 해설·하루연결의 주제를 만들어요. {editing ? "‘내 그림에 반영하기’를 켠 프로필 정보는 내 그림 생성에도 사용돼요." : "동의하면 위에 입력한 내 모습도 내 그림을 그릴 때 함께 보내요."}</p>
           <p id="ai-consent-optional">동의하지 않아도 글은 저장할 수 있어요. <Link href="/privacy">전송 정보 확인</Link></p>
         </section>
       </main>

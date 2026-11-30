@@ -63,6 +63,9 @@
 .applyBox .applyStatus { display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; border-radius: 8px; background: var(--soft); color: var(--ink-2); }
 .applyStatus strong { color: var(--ink); font-size: 13px; }
 .applyBox .consentHint { color: var(--accent-ink); }
+/* First setup: one AI consent also turns reflection on, so a note replaces the switch. */
+.onboardingNote { margin: 0; display: flex; gap: 8px; align-items: flex-start; padding: 12px 14px; border: 1px solid var(--accent-soft); border-radius: 10px; background: var(--accent-tint); color: var(--accent-ink); font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
+.onboardingNote svg { flex-shrink: 0; margin-top: 1px; }
 .consentBox { display: flex; flex-direction: column; gap: 10px; margin-top: 24px; padding: 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
 .optional { color: var(--muted); font-size: 12px; font-weight: 400; }
 .actions { flex-shrink: 0; }

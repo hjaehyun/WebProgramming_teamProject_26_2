@@ -143,13 +143,15 @@ describe("optional illustration profile", () => {
     expect(mocks.push).toHaveBeenCalledWith("/me");
   });
 
-  test("new accounts start with optional blanks and cannot enable transmission without AI consent", () => {
+  test("first setup asks for one AI consent instead of a separate reflection switch", () => {
     const page = mount();
     expect(page.field("art-gender").props.value).toBe("unspecified");
     expect(page.field("art-age").props.value).toBe("unspecified");
     expect(page.field("art-occupation").props.value).toBe("");
     expect(page.field("art-appearance").props.value).toBe("");
-    expect(page.field("art-profile-enabled").props).toMatchObject({ checked: false, disabled: true });
+    expect(page.all().some(node => node.props.id === "art-profile-enabled")).toBe(false);
+    expect(page.text(page.field("art-profile-onboarding"))).toBe("아래 AI 전송에 동의하면 입력한 내 모습이 새 그림에 반영돼요. 원하지 않으면 비워 두세요.");
+    expect(page.text(page.field("ai-consent-description"))).toContain("동의하면 위에 입력한 내 모습도 내 그림을 그릴 때 함께 보내요.");
     expect(page.field("art-occupation").props.maxLength).toBe(80);
     expect(page.field("art-appearance").props.maxLength).toBe(200);
     expect(page.text()).toContain("선택 입력");
@@ -257,7 +259,7 @@ describe("optional illustration profile", () => {
     const page = mount();
     const name = page.all().find(node => node.type === "input" && node.props.autoComplete === "nickname")!;
     name.props.onChange({ target: { value: "첫 기록" } }); page.render();
-    page.change("ai-consent", true); page.change("art-profile-enabled", true);
+    page.change("ai-consent", true);
     page.change("art-gender", "female"); page.change("art-age", "20s");
     page.change("art-occupation", "학생"); page.change("art-appearance", "안경");
     page.button("다음").props.onClick(); page.render();
@@ -272,5 +274,18 @@ describe("optional illustration profile", () => {
       artProfile: { gender: "female", ageRange: "20s", occupation: "학생", appearance: "안경" } });
     finish(); await saving;
     expect(mocks.push).toHaveBeenCalledWith("/guide");
+  });
+
+  test("first setup without AI consent saves reflection off even after toggling consent", async () => {
+    const page = mount();
+    const name = page.all().find(node => node.type === "input" && node.props.autoComplete === "nickname")!;
+    name.props.onChange({ target: { value: "첫 기록" } }); page.render();
+    page.change("ai-consent", true); page.change("ai-consent", false);
+    page.change("art-gender", "male");
+    page.button("다음").props.onClick(); page.render();
+    const style = page.all().find(node => node.type === "button" && node.props.role === "radio")!;
+    style.props.onClick(); page.render();
+    await page.button("수채화로 시작하기").props.onClick();
+    expect(page.save.mock.calls[0][0]).toMatchObject({ consent: false, artProfileEnabled: false, artProfile: { gender: "male" } });
   });
 });
