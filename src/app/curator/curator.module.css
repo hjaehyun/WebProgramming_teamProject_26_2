@@ -5,7 +5,7 @@
 .article h2 { margin: 0; font-size: 28px; font-weight: 700; line-height: 1.2; }
 .article p { margin: 0; font-size: 14px; line-height: 1.7; color: var(--ink-2); }
 .empty { display: flex; flex-direction: column; gap: 6px; padding: 24px 18px; text-align: center; }
-.empty strong { font-size: 22px; }
+.empty strong { font-size: 22px; word-break: keep-all; }
 .empty p { margin: 0; font-size: 13px; color: var(--muted); line-height: 1.6; }
 .top { display: flex; flex-direction: column; gap: 8px; }
 .top h2 { margin: 0 0 2px; font-size: 15px; font-weight: 700; }

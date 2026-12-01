@@ -64,7 +64,9 @@ function Me() {
   const pieceCount =
     artworks.reduce((sum, a) => sum + a.entries.length, 0) +
     Object.values(db.drafts).reduce((sum, list) => sum + list.length, 0);
-  const days = streak(new Set(artworks.map((a) => a.date)));
+  // Failed or still-drawing days hold fragments but no picture yet.
+  const finished = artworks.filter((a) => a.status === "ready");
+  const days = streak(new Set(finished.map((a) => a.date)));
   const ex = db.exhibition;
 
   async function logout() {
@@ -102,7 +104,7 @@ function Me() {
             <span>모은 조각</span>
           </div>
           <div>
-            <strong>{artworks.length}</strong>
+            <strong>{finished.length}</strong>
             <span>그린 그림</span>
           </div>
           <div>

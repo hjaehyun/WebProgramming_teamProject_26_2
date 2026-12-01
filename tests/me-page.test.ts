@@ -1,6 +1,7 @@
 import React, { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeAll, describe, expect, test, vi } from "vitest";
+import { addDays, todayKey } from "../src/lib/date";
 
 const mocks = vi.hoisted(() => ({ store: vi.fn() }));
 vi.mock("next/navigation", () => ({ useRouter: () => ({ replace: vi.fn() }), usePathname: () => "/me" }));
@@ -35,6 +36,21 @@ describe("my page", () => {
     mocks.store.mockReturnValue({ db, signOut: vi.fn(), changePassword: vi.fn(), deleteAccount: vi.fn() });
     const html = renderToStaticMarkup(createElement(MyPage));
     expect(html).toMatch(/<a[^>]*href="\/trash"[^>]*>[\s\S]*?휴지통[\s\S]*?<\/a>/);
+  });
+  test("counts only finished pictures, and the streak stops at a day whose picture failed", () => {
+    const today = todayKey();
+    const picture = (date: string, status: string) => ({ date, status, entries: [{ id: date, text: "조각" }] });
+    const artworks = Object.fromEntries([
+      picture(today, "ready"),
+      picture(addDays(today, -1), "failed"),
+      picture(addDays(today, -2), "ready"),
+      picture(addDays(today, -3), "processing"),
+    ].map(a => [a.date, a]));
+    mocks.store.mockReturnValue({ db: { ...db, artworks }, signOut: vi.fn(), changePassword: vi.fn(), deleteAccount: vi.fn() });
+    const html = renderToStaticMarkup(createElement(MyPage));
+    expect(html).toContain("<strong>4</strong><span>모은 조각</span>"); // every fragment still counts
+    expect(html).toContain("<strong>2</strong><span>그린 그림</span>");
+    expect(html).toMatch(/<strong>1<small>일<\/small><\/strong><span>연속 기록<\/span>/);
   });
   test("회원탈퇴 opens a separate dialog instead of an inline form", () => {
     mocks.store.mockReturnValue({ db, signOut: vi.fn(), changePassword: vi.fn(), deleteAccount: vi.fn() });
