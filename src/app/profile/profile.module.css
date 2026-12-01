@@ -9,7 +9,7 @@
 .main { padding: 20px 24px; }
 .section { display: flex; flex-direction: column; gap: 24px; }
 .title { display: flex; flex-direction: column; gap: 8px; }
-.title h1 { margin: 0; font-size: 34px; font-weight: 700; line-height: 1.15; }
+.title h1 { margin: 0; font-size: 34px; font-weight: 700; line-height: 1.15; word-break: keep-all; }
 .title p { margin: 0; font-size: 14px; color: var(--muted); line-height: 1.5; }
 
 .nameField { display: flex; flex-direction: column; gap: 6px; font-size: 13px; font-weight: 500; color: var(--muted); }
@@ -47,7 +47,7 @@
 .artProfile { display: flex; flex-direction: column; gap: 16px; padding-top: 20px; border-top: 1px solid var(--line); }
 .detailsTitle h2 { margin: 0 0 8px; font-size: 19px; line-height: 1.5; }
 .detailsTitle h2 span { display: inline-block; margin-left: 5px; color: var(--muted); font-size: 11px; font-weight: 400; }
-.detailsTitle p, .detailsNote, .applyBox p, .consentBox p { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.7; overflow-wrap: anywhere; }
+.detailsTitle p, .detailsNote, .applyBox p, .consentBox p { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.7; word-break: keep-all; overflow-wrap: anywhere; }
 .detailGrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .detailField { display: flex; flex-direction: column; gap: 7px; min-width: 0; font-size: 13px; color: var(--ink); }
 .detailField input, .detailField select, .detailField textarea { width: 100%; min-width: 0; min-height: 44px; padding: 10px 11px; border: 1px solid var(--line-2); border-radius: 10px; background: var(--surface); color: var(--ink); font: inherit; }

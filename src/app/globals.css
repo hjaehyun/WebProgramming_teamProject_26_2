@@ -64,6 +64,7 @@ input::placeholder { color: var(--faint); }
   background: var(--accent); color: #FFFFFF;
   display: flex; align-items: center; justify-content: center;
   font-size: 16px; font-weight: 700; text-decoration: none; cursor: pointer;
+  word-break: keep-all; overflow-wrap: anywhere; /* a label too wide wraps between words */
 }
 .btn:hover { color: #FFFFFF; background: var(--accent-ink); }
 .btn:disabled { background: var(--line-2); cursor: default; }
@@ -89,8 +90,12 @@ input::placeholder { color: var(--faint); }
 
 /* Header with back button */
 .topbar { height: 60px; padding: 8px 8px 0; display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
-.topbar h1 { margin: 0; flex: 1; font-size: 17px; font-weight: 700; }
+.topbar h1 { margin: 0; flex: 1; font-size: 17px; font-weight: 700; word-break: keep-all; }
 .topbar a { color: var(--ink); }
+/* A full date title ("2026년 11월 29일 (일)") is 10px too wide beside three buttons below 360px. */
+@media (max-width: 359px) {
+  .topbar h1 { font-size: 15px; }
+}
 
 /* Bottom nav */
 .nav { height: 64px; flex-shrink: 0; border-top: 1px solid var(--line); background: var(--surface); display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); }

@@ -12,7 +12,8 @@
 .emptyBtn { border: 0; background: none; padding: 6px 4px; font: inherit; font-size: 13px; font-weight: 500; color: var(--danger); cursor: pointer; }
 .emptyBtn:disabled { color: var(--faint); cursor: default; }
 
-.list { list-style: none; margin: 0; padding: 0; background: var(--surface); border: 1px solid var(--line); border-radius: 14px; overflow: hidden; }
+/* flex-shrink:0 — overflow:hidden would otherwise let the scrolling column squeeze the list and hide items. */
+.list { flex-shrink: 0; list-style: none; margin: 0; padding: 0; background: var(--surface); border: 1px solid var(--line); border-radius: 14px; overflow: hidden; }
 .item { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px 12px; padding: 14px 16px; }
 .withThumb { grid-template-columns: 72px minmax(0, 1fr); }
 .item + .item { border-top: 1px solid var(--soft); }
