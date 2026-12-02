@@ -7,6 +7,7 @@ import { readFile } from "node:fs/promises";
 const alice = "00000000-0000-4000-8000-000000000001";
 const bob = "00000000-0000-4000-8000-000000000002";
 const id = (n: number) => `00000000-0000-4000-8000-${String(100 + n).padStart(12, "0")}`;
+const unboundedMigration = "20261202065015_connection_unbounded_news";
 type Job = { id: string; user_id: string; status: string; stage: string; attempts: number; entry_snapshot: unknown[]; artwork_summary: string | null; artwork_tags: string[]; input_fingerprint: string | null; claim_token: string | null; claimed_at: Date | null; image_path: string | null; image_prompt: string | null; retry_after: Date | null; topics: unknown[]; sources: unknown[] };
 let db: PGlite, today: string, yesterday: string, tomorrow: string;
 const owner = () => db.exec("reset role");
@@ -53,7 +54,7 @@ beforeAll(async () => {
     create table vault.secrets(name text);
     create table vault.decrypted_secrets(name text,decrypted_secret text);
   `);
-  for (const file of ["202611040001_initial", "20261111104704_team_frontend_integration", "20261120064000_edit_finished_days", "20261125111300_past_day_drafts", "20261125121748_daily_connections"]) {
+  for (const file of ["202611040001_initial", "20261111104704_team_frontend_integration", "20261120064000_edit_finished_days", "20261125111300_past_day_drafts", "20261125121748_daily_connections", unboundedMigration]) {
     await db.exec(await readFile(`supabase/migrations/${file}.sql`, "utf8"));
   }
   const days = (await db.query<{ today: string; yesterday: string; tomorrow: string }>("select d::text as today,(d-1)::text as yesterday,(d+1)::text as tomorrow from (select (now() at time zone 'Asia/Seoul')::date d) s")).rows[0];
@@ -68,6 +69,36 @@ beforeEach(async () => {
   await db.exec("update public.profiles set ai_consent_at=now()"); await user();
 });
 afterAll(async () => { await db?.close(); });
+
+describe("unrestricted connection publication bounds", () => {
+  test("the nullable migration preserves historical rows, RLS and table privileges", async () => {
+    const job = await newJob();
+    await change(job, "status='ready',news_from='2026-10-16T00:00:00+09:00',news_to='2026-11-16T23:59:59.999+09:00',selected_at='2026-11-25T10:00:00Z',image_path='saved-private-image.png'");
+    await owner();
+    await db.exec("alter table public.daily_connections alter column news_from set not null");
+    const rowsBefore = await db.query("select to_jsonb(c) as snapshot from public.daily_connections c");
+    const permissionsBefore = await db.query("select relrowsecurity,relacl::text from pg_class where oid='public.daily_connections'::regclass");
+    await db.exec(await readFile(`supabase/migrations/${unboundedMigration}.sql`, "utf8"));
+    expect((await db.query("select to_jsonb(c) as snapshot from public.daily_connections c")).rows).toEqual(rowsBefore.rows);
+    expect((await db.query("select relrowsecurity,relacl::text from pg_class where oid='public.daily_connections'::regclass")).rows).toEqual(permissionsBefore.rows);
+    expect((await db.query("select is_nullable from information_schema.columns where table_schema='public' and table_name='daily_connections' and column_name='news_from'")).rows).toEqual([{ is_nullable: "YES" }]);
+  });
+
+  test("the worker can store an unrestricted search while upper-bound and finite-range checks stay enforced", async () => {
+    const job = await newJob();
+    const lease = (await claim(job))[0];
+    await worker();
+    const saved = (await db.query<{ news_from: Date | null; upper_matches_selection: boolean; attempts: number }>(
+      "update public.daily_connections set news_from=null,news_to=now(),selected_at=now() where id=$1 and claim_token=$2 and status='processing' returning news_from,news_to=selected_at as upper_matches_selection,attempts",
+      [job, lease.claim_token])).rows[0];
+    expect(saved).toEqual({ news_from: null, upper_matches_selection: true, attempts: 1 });
+    await expect(db.query("update public.daily_connections set news_to=null where id=$1", [job])).rejects.toThrow(/not-null constraint/);
+    await expect(db.query("update public.daily_connections set news_from=news_to+interval '1 second' where id=$1", [job])).rejects.toThrow(/check constraint/);
+    await user();
+    await expect(db.query("update public.daily_connections set news_from=null where id=$1", [job])).rejects.toThrow(/permission denied/);
+    await user(bob); expect((await db.query("select id from public.daily_connections where id=$1", [job])).rows).toEqual([]);
+  });
+});
 
 describe("private connection requests and source snapshots", () => {
   test("first request snapshots only owned fragments and ready artwork data in deterministic order", async () => {
