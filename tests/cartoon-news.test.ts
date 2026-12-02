@@ -48,6 +48,7 @@ const choiceRank = (sourceChoiceId: unknown, id = "transport", overrides: Record
 };
 const selection = (id = "transport") => ({ issueId: id, headline: "대중교통 지원안, 발표에서 실행까지", summary: "지원 대상이 발표됐으며 예산 심의가 남아 있다.", selectionReason: "시민의 교통비와 공공 예산에 영향을 주는 새로운 결정이다." });
 const copies = (items: ReturnType<typeof selection>[]) => Object.fromEntries(items.map(({ issueId, ...copy }) => [issueId, copy]));
+const assessments = <T extends { issueId: string }>(items: T[]) => Object.fromEntries(items.map(({ issueId, ...entry }) => [issueId, entry]));
 const plan = { caption: "만평 해석: 약속과 실행 사이의 거리를 다리로 표현했다.", imagePrompt: "A single-panel ink cartoon of an unfinished bridge between a bus stop and a coin, anonymous commuters waiting, no text." };
 const fetchMock = vi.fn<typeof fetch>();
 const inspectMock = vi.mocked(inspectNewsArticles), homepageMock = vi.mocked(collectHomepageSignals);
@@ -81,12 +82,13 @@ const chosen = (): CartoonSelection => ({ ...selection(), sources: [], selectedA
 type Choice = { id: string; sourceUrls: string[] };
 const exactResponses = new WeakSet<Response>();
 const exactResponse = (value: unknown) => { const response = Response.json(value); exactResponses.add(response); return response; };
+type FixtureRank = { issueId: string; sourceUrls?: string[]; sourceChoiceId?: string } & Record<string, unknown>;
 type FixturePayload = { issues?: { id: string; urls?: string[] }[]; leadAssignments?: unknown;
-  ranking?: ({ issueId: string; sourceUrls?: string[]; sourceChoiceId?: string } & Record<string, unknown>)[];
+  ranking?: FixtureRank[] | Record<string, Omit<FixtureRank, "issueId">>;
   selection?: ReturnType<typeof selection> | null; selections?: unknown };
 let automaticEmptyCorroboration = true;
 const automaticCorroborationRequests: unknown[] = [];
-/** Keep scenario fixtures readable; explicit new-contract fields bypass this compatibility adapter. */
+/** Keep old scenario fixtures readable; exactResponse always bypasses the compatibility adapter. */
 const fixtureFetch: typeof fetch = async (url, options) => {
   const request = JSON.parse(options!.body as string);
   // Existing no-evidence scenarios get a bounded unsuccessful rescue. Dedicated rescue tests disable this stub.
@@ -104,7 +106,6 @@ const fixtureFetch: typeof fetch = async (url, options) => {
     const content = data.output?.flatMap(item => item.content ?? []).find(item => item.type === "output_text");
     if (!content?.text) return response;
     const payload = JSON.parse(content.text) as FixturePayload;
-    if ("selections" in payload) return response;
     if (Array.isArray(payload.issues) && !("leadAssignments" in payload)) {
       payload.leadAssignments = (ledger.requiredLeads ?? []).flatMap(lead => payload.issues!.filter(issue =>
         issue.urls?.some(raw => normalizeNewsArticleUrl(raw)?.url === lead.url)).map(issue => ({ leadId: lead.leadId, issueId: issue.id })));
@@ -120,11 +121,15 @@ const fixtureFetch: typeof fetch = async (url, options) => {
     if ("selection" in payload) {
       const original = payload.selection;
       const eligibleIds = ledger.issues?.filter(issue => issue.selectionEligible).map(issue => issue.id) ?? [];
-      const validIds = payload.ranking?.filter(entry => entry.sameEvent && entry.hasNewDevelopment && entry.importance !== "low"
-        && ledger.issues?.some(issue => issue.id === entry.issueId && issue.selectionEligible)).map(entry => entry.issueId) ?? [];
+      const validIds = (Array.isArray(payload.ranking) ? payload.ranking : []).filter(entry => entry.sameEvent && entry.hasNewDevelopment && entry.importance !== "low"
+        && ledger.issues?.some(issue => issue.id === entry.issueId && issue.selectionEligible)).map(entry => entry.issueId);
       payload.selections = { ...Object.fromEntries(eligibleIds.map(id => [id, original != null && validIds.includes(id)
         ? copies([selection(id)])[id] : null])), ...(original == null ? {} : copies([original])) };
       delete payload.selection;
+    }
+    // Duplicate arrays remain invalid instead of silently overwriting a repeated candidate key.
+    if (Array.isArray(payload.ranking) && new Set(payload.ranking.map(entry => entry.issueId)).size === payload.ranking.length) {
+      payload.ranking = assessments(payload.ranking);
     }
     content.text = JSON.stringify(payload);
     return Response.json(data, { status: response.status, headers: response.headers });
@@ -323,7 +328,7 @@ describe("daily cartoon candidate discovery and editorial ranking", () => {
       const entries = ledger.issues.map((entry: { id: string; sourceChoices: Choice[] }) => choiceRank(entry.sourceChoices[0].id, entry.id, {
         editorialFacts: editorialFacts({ consequence: entry.id === "international" ? "acute_emergency" : "routine_or_prospective" }),
       }));
-      return exactResponse(completed({ ranking: entries, selections: copies([selection(), selection("international")]) }));
+      return exactResponse(completed({ ranking: assessments(entries), selections: copies([selection(), selection("international")]) }));
     });
     const result = await selectCartoonNews(day, now);
     expect(result.audit).toMatchObject({ selectedIssueId: "international", strongestLeadCount: 1,
@@ -443,7 +448,7 @@ describe("daily cartoon candidate discovery and editorial ranking", () => {
     fetchMock.mockImplementationOnce(async (_url, options) => {
       const ledger = JSON.parse(JSON.parse(options!.body as string).input) as { issues: { id: string; sourceChoices: Choice[]; selectionEligible: boolean }[] };
       expect(ledger.issues.every(entry => entry.sourceChoices.every(choice => choice.sourceUrls.length >= 2 && choice.sourceUrls.length <= 4))).toBe(true);
-      return exactResponse(completed({ ranking: ledger.issues.map(entry => choiceRank(entry.sourceChoices[0].id, entry.id)),
+      return exactResponse(completed({ ranking: assessments(ledger.issues.map(entry => choiceRank(entry.sourceChoices[0].id, entry.id))),
         selections: copies(ledger.issues.filter(entry => entry.selectionEligible).map(entry => selection(entry.id))) }));
     });
     const probes = retry ? [failedUrl, candidateUrls[9][0]] : [];
@@ -547,7 +552,7 @@ describe("daily cartoon candidate discovery and editorial ranking", () => {
       }) }), choiceRank(choice("transport"), "transport", { editorialFacts: editorialFacts({
         consequence: "acute_emergency", certainty: "occurred_or_decided", reach: "broad", urgency: "ongoing_or_imminent",
       }) })];
-      return exactResponse(completed({ ranking: reversed ? entries.reverse() : entries, selections: copies([prospectiveCopy, acuteCopy]) }));
+      return exactResponse(completed({ ranking: assessments(reversed ? entries.reverse() : entries), selections: copies([prospectiveCopy, acuteCopy]) }));
     });
     const result = await selectCartoonNews(day, now);
     expect(result.audit.selectedIssueId).toBe("transport");
@@ -568,7 +573,7 @@ describe("daily cartoon candidate discovery and editorial ranking", () => {
       const ranking = ledger.issues.map((entry: { id: string; sourceChoices: Choice[] }) => choiceRank(entry.sourceChoices[0].id, entry.id));
       const selections = kind === "missing" ? {} : kind === "duplicate_array" ? [selection(), selection()]
         : kind === "unknown" ? copies([selection(), selection("international"), selection("unknown")]) : copies([selection()]);
-      return exactResponse(completed({ ranking, selections }));
+      return exactResponse(completed({ ranking: assessments(ranking), selections }));
     });
     await expect(selectCartoonNews(day, now)).rejects.toMatchObject({ message, code: "response_schema_invalid" });
   });
@@ -581,7 +586,7 @@ describe("daily cartoon candidate discovery and editorial ranking", () => {
     fetchMock.mockImplementationOnce(async (_url, options) => {
       const ledger = JSON.parse(JSON.parse(options!.body as string).input) as { issues: { id: string; sourceChoices: Choice[] }[] };
       return exactResponse(completed({
-        ranking: ledger.issues.map(entry => choiceRank(entry.sourceChoices[0].id, entry.id, { sameEvent: false })),
+        ranking: assessments(ledger.issues.map(entry => choiceRank(entry.sourceChoices[0].id, entry.id, { sameEvent: false }))),
         selections: copyMode === "null_values" ? { transport: null, international: null }
           : copies([selection(), { ...selection("international"), summary: "REJECTED_DRAFT_SENTINEL" }]),
       }));
@@ -605,8 +610,8 @@ describe("daily cartoon candidate discovery and editorial ranking", () => {
       const validCopy = { ...selection("international"), headline: "유효한 별도 사건의 제목", summary: "유효한 사건에서만 확인한 내용.", selectionReason: "당일 확인된 독립적인 변화다." };
       fetchMock.mockImplementationOnce(async (_url, options) => {
         const ledger = JSON.parse(JSON.parse(options!.body as string).input) as { issues: { id: string; sourceChoices: Choice[] }[] };
-        return exactResponse(completed({ ranking: ledger.issues.map(entry => choiceRank(entry.sourceChoices[0].id, entry.id,
-          entry.id === "transport" ? { ...rejection, editorialFacts: editorialFacts({ consequence: "acute_emergency" }) } : {})),
+        return exactResponse(completed({ ranking: assessments(ledger.issues.map(entry => choiceRank(entry.sourceChoices[0].id, entry.id,
+          entry.id === "transport" ? { ...rejection, editorialFacts: editorialFacts({ consequence: "acute_emergency" }) } : {}))),
           selections: copies([{ ...selection(), summary: "REJECTED_DRAFT_SENTINEL" }, validCopy]) }));
       });
       const result = await selectCartoonNews(day, now);
@@ -625,11 +630,11 @@ describe("daily cartoon candidate discovery and editorial ranking", () => {
       const ledger = JSON.parse(JSON.parse(options!.body as string).input) as { issues: { id: string; sourceChoices: Choice[] }[] };
       const selections = kind === "duplicate_array" ? [selection(), selection()]
         : kind === "missing_fallback" ? { transport: null } : { transport: null, generic: null, ...copies([selection("unknown")]) };
-      return exactResponse(completed({ ranking: ledger.issues.map(entry => choiceRank(entry.sourceChoices[0].id, entry.id, { sameEvent: false })),
+      return exactResponse(completed({ ranking: assessments(ledger.issues.map(entry => choiceRank(entry.sourceChoices[0].id, entry.id, { sameEvent: false }))),
         selections }));
     });
     await expect(selectCartoonNews(day, now)).rejects.toMatchObject({ message, code: "response_schema_invalid" });
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
   });
   test("a rejected eligible draft cannot stand in for a missing viable event's copy", async () => {
     const other = [mbcUrl, "https://www.khan.co.kr/article/202611250002001"];
@@ -639,8 +644,8 @@ describe("daily cartoon candidate discovery and editorial ranking", () => {
       [{ leadId: "lead-1", issueId: "transport" }, { leadId: "lead-2", issueId: "international" }])));
     fetchMock.mockImplementationOnce(async (_url, options) => {
       const ledger = JSON.parse(JSON.parse(options!.body as string).input) as { issues: { id: string; sourceChoices: Choice[] }[] };
-      return exactResponse(completed({ ranking: ledger.issues.map(entry => choiceRank(entry.sourceChoices[0].id, entry.id,
-        entry.id === "transport" ? { sameEvent: false } : {})), selections: { ...copies([selection()]), international: null } }));
+      return exactResponse(completed({ ranking: assessments(ledger.issues.map(entry => choiceRank(entry.sourceChoices[0].id, entry.id,
+        entry.id === "transport" ? { sameEvent: false } : {}))), selections: { ...copies([selection()]), international: null } }));
     });
     await expect(selectCartoonNews(day, now)).rejects.toMatchObject({ message, code: "ranking_copies_invalid" });
   });
@@ -653,10 +658,22 @@ describe("daily cartoon candidate discovery and editorial ranking", () => {
       [...urls, ...other, ...generic], [{ leadId: "lead-1", issueId: "transport" }, { leadId: "lead-2", issueId: "international" }])));
     fetchMock.mockImplementationOnce(async (_url, options) => {
       const ledger = JSON.parse(JSON.parse(options!.body as string).input) as { issues: { id: string; sourceChoices: Choice[] }[] };
-      return exactResponse(completed({ ranking: ledger.issues.map(entry => choiceRank(entry.sourceChoices[0].id, entry.id,
-        entry.id === "international" ? { sameEvent: false } : {})), selections: { ...copies([selection(), selection("generic")]), international: null } }));
+      return exactResponse(completed({ ranking: assessments(ledger.issues.map(entry => choiceRank(entry.sourceChoices[0].id, entry.id,
+        entry.id === "international" ? { sameEvent: false } : {}))), selections: { ...copies([selection(), selection("generic")]), international: null } }));
     });
     const result = await selectCartoonNews(day, now);
+    const rankingSchema = sent(1).text.format.schema.properties.ranking;
+    expect(rankingSchema.type).toBe("object");
+    expect(rankingSchema.additionalProperties).toBe(false);
+    expect(new Set(rankingSchema.required)).toEqual(new Set(["transport", "international", "generic"]));
+    expect(Object.keys(rankingSchema.properties).sort()).toEqual(["generic", "international", "transport"]);
+    for (const event of input(1).issues as { id: string; sourceChoices: Choice[] }[]) {
+      const assessment = rankingSchema.properties[event.id];
+      expect(assessment.additionalProperties).toBe(false);
+      expect(assessment.properties).not.toHaveProperty("issueId");
+      expect(assessment.properties.sourceChoiceId.enum).toEqual(event.sourceChoices.map(choice => choice.id));
+      expect(assessment.required).toContain("editorialFacts");
+    }
     const schema = sent(1).text.format.schema.properties.selections;
     expect(schema.type).toBe("object");
     expect(schema.additionalProperties).toBe(false);
@@ -681,7 +698,7 @@ describe("daily cartoon candidate discovery and editorial ranking", () => {
       [{ leadId: "lead-1", issueId: "transport" }, { leadId: "lead-2", issueId: "international" }])));
     fetchMock.mockImplementationOnce(async (_url, options) => {
       const ledger = JSON.parse(JSON.parse(options!.body as string).input) as { issues: { id: string; sourceChoices: Choice[] }[] };
-      return exactResponse(completed({ ranking: ledger.issues.map(entry => choiceRank(entry.sourceChoices[0].id, entry.id)),
+      return exactResponse(completed({ ranking: assessments(ledger.issues.map(entry => choiceRank(entry.sourceChoices[0].id, entry.id))),
         selections: { ...copies([selection(), selection("international")]), [missingId]: null } }));
     });
     await expect(selectCartoonNews(day, now)).rejects.toMatchObject({ message, code: "ranking_copies_invalid" });
@@ -709,6 +726,43 @@ describe("daily cartoon candidate discovery and editorial ranking", () => {
     expect(result.audit.ranking.every(entry => entry.sameEvent)).toBe(true);
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
+  test.each(["legacy_array", "duplicate_array", "missing", "extra", "embedded_issue_id", "cross_event_choice"])(
+    "rejects a raw %s assessment response without repairing it in the fixture adapter", async kind => {
+      const other = [mbcUrl, "https://www.khan.co.kr/article/202611250002001"];
+      headlineMock.mockResolvedValue([broadcast(), broadcast(mbcUrl)]);
+      articles.push(evidence(other[0], bodies[2]), evidence(other[1], bodies[3]));
+      fetchMock.mockResolvedValueOnce(Response.json(discovery([issue(), issue("international", other)], [...urls, ...other],
+        [{ leadId: "lead-1", issueId: "transport" }, { leadId: "lead-2", issueId: "international" }])));
+      fetchMock.mockImplementationOnce(async (_url, options) => {
+        const ledger = JSON.parse(JSON.parse(options!.body as string).input) as { issues: { id: string; sourceChoices: Choice[] }[] };
+        const entries = ledger.issues.map(entry => choiceRank(entry.sourceChoices[0].id, entry.id));
+        const keyed = assessments(entries);
+        let malformed: unknown = keyed;
+        if (kind === "legacy_array") malformed = entries;
+        if (kind === "duplicate_array") malformed = [entries[0], entries[0]];
+        if (kind === "missing") delete keyed.international;
+        if (kind === "extra") malformed = { ...keyed, unknown: keyed.transport };
+        if (kind === "embedded_issue_id") malformed = { ...keyed, transport: { ...keyed.transport, issueId: "international" } };
+        if (kind === "cross_event_choice") keyed.transport.sourceChoiceId = keyed.international.sourceChoiceId;
+        return exactResponse(completed({ ranking: malformed, selections: copies([selection(), selection("international")]) }));
+      });
+      await expect(selectCartoonNews(day, now)).rejects.toMatchObject({ message, code: "response_schema_invalid" });
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+    });
+  test("medium importance remains eligible and the explicit editorial policy chooses between equally placed broadcasts", async () => {
+    const other = [mbcUrl, "https://www.khan.co.kr/article/202611250002001"];
+    headlineMock.mockResolvedValue([broadcast(), broadcast(mbcUrl)]);
+    articles.push(evidence(other[0], bodies[2]), evidence(other[1], bodies[3]));
+    respond(discovery([issue(), issue("international", other)], [...urls, ...other]), {
+      ranking: [rank("international", other), rank("transport", urls, {
+        importance: "medium", editorialFacts: editorialFacts({ consequence: "acute_emergency" }),
+      })], selection: selection("international"),
+    });
+    const result = await selectCartoonNews(day, now);
+    expect(result.audit.selectedIssueId).toBe("transport");
+    expect(result.audit.ranking[0]).toMatchObject({ issueId: "transport", importance: "medium" });
+    expect(result.selection?.sources.map(source => source.url)).toEqual(urls);
+  });
   test("certainty instructions distinguish disclosure of a past action from an explicitly evidenced new action today", async () => {
     respond();
     await selectCartoonNews(day, now);
@@ -725,7 +779,7 @@ describe("daily cartoon candidate discovery and editorial ranking", () => {
     fetchMock.mockResolvedValueOnce(Response.json(discovery()));
     fetchMock.mockImplementationOnce(async (_url, options) => {
       const ledger = JSON.parse(JSON.parse(options!.body as string).input);
-      return exactResponse(completed({ ranking: [choiceRank(ledger.issues[0].sourceChoices[0].id)], selection: selection() }));
+      return exactResponse(completed({ ranking: assessments([choiceRank(ledger.issues[0].sourceChoices[0].id)]), selection: selection() }));
     });
     await expect(selectCartoonNews(day, now)).rejects.toMatchObject({ message, code: "response_schema_invalid" });
   });
@@ -741,7 +795,7 @@ describe("daily cartoon candidate discovery and editorial ranking", () => {
       if (field && operation === "missing") delete facts[field];
       if (field && operation === "invalid") facts[field] = "invented_score";
       const entry = kind === "missing" ? withoutFacts : { ...full, editorialFacts: facts };
-      return exactResponse(completed({ ranking: [entry], selections: copies([selection()]) }));
+      return exactResponse(completed({ ranking: assessments([entry]), selections: copies([selection()]) }));
     });
     await expect(selectCartoonNews(day, now)).rejects.toMatchObject({ message, code: "response_schema_invalid" });
   });
@@ -753,8 +807,8 @@ describe("daily cartoon candidate discovery and editorial ranking", () => {
       [{ leadId: "lead-1", issueId: "transport" }, { leadId: "lead-2", issueId: "international" }])));
     fetchMock.mockImplementationOnce(async (_url, options) => {
       const ledger = JSON.parse(JSON.parse(options!.body as string).input) as { issues: { id: string; sourceChoices: Choice[] }[] };
-      return exactResponse(completed({ ranking: ledger.issues.map(entry => choiceRank(entry.sourceChoices[0].id, entry.id,
-        entry.id === "international" ? { editorialFacts: editorialFacts({ consequence: "unknown", certainty: "unknown", reach: "unknown", urgency: "unknown" }) } : {})),
+      return exactResponse(completed({ ranking: assessments(ledger.issues.map(entry => choiceRank(entry.sourceChoices[0].id, entry.id,
+        entry.id === "international" ? { editorialFacts: editorialFacts({ consequence: "unknown", certainty: "unknown", reach: "unknown", urgency: "unknown" }) } : {}))),
         selections: copies([selection(), selection("international")]) }));
     });
     const result = await selectCartoonNews(day, now);
@@ -770,7 +824,7 @@ describe("daily cartoon candidate discovery and editorial ranking", () => {
     headlineMock.mockResolvedValue([broadcast()]);
     fetchMock.mockResolvedValueOnce(Response.json(discovery([issue(), issue("duplicate", urls)])));
     await expect(selectCartoonNews(day, now)).rejects.toMatchObject({ message, code: "lead_assignments_invalid" });
-    expect(fetchMock).toHaveBeenCalledTimes(2); expect(inspectedUrls()).toEqual([urls[0], mbcUrl, urls[0]]);
+    expect(fetchMock).toHaveBeenCalledTimes(4); expect(inspectedUrls()).toEqual([urls[0], mbcUrl, urls[0]]);
   });
   test.each([
     [], [{ leadId: "unknown-lead", issueId: "transport" }], [{ leadId: "lead-1", issueId: "unknown-issue" }],
@@ -778,7 +832,7 @@ describe("daily cartoon candidate discovery and editorial ranking", () => {
   ])("rejects missing, unknown or duplicate required-lead assignments: %j", async (...assignments) => {
     fetchMock.mockResolvedValueOnce(Response.json(discovery([issue()], urls, assignments)));
     await expect(selectCartoonNews(day, now)).rejects.toMatchObject({ message, code: "lead_assignments_invalid" });
-    expect(inspectedUrls()).toEqual([urls[0]]); expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(inspectedUrls()).toEqual([urls[0]]); expect(fetchMock).toHaveBeenCalledTimes(2);
   });
   test("lead assignment is a required response field", async () => {
     fetchMock.mockResolvedValueOnce(exactResponse(completed({ issues: [issue()] })));
@@ -879,7 +933,7 @@ describe("daily cartoon candidate discovery and editorial ranking", () => {
       expect(choices.every(choice => choice.sourceUrls.length >= 2 && choice.sourceUrls.length <= 4)).toBe(true);
       expect(choices.some(choice => choice.sourceUrls.length === 4)).toBe(true);
       const choice = choices.find(choice => choice.sourceUrls.length === 2 && choice.sourceUrls.includes(urls[0]) && choice.sourceUrls.includes(additional[0]))!;
-      return exactResponse(completed({ ranking: [choiceRank(choice.id)], selections: copies([selection()]) }));
+      return exactResponse(completed({ ranking: assessments([choiceRank(choice.id)]), selections: copies([selection()]) }));
     });
     const result = await selectCartoonNews(day, now);
     expect(result.selection?.sources.map(source => source.url)).toEqual([urls[0], additional[0]]);
@@ -1008,8 +1062,8 @@ describe("daily cartoon candidate discovery and editorial ranking", () => {
     expect(input(1).issues[0].sourceChoices.map((choice: Choice) => choice.sourceUrls)).toEqual([[lead, corroboration]]);
     expect(result.selection?.sources.map(source => source.url)).toEqual([lead, corroboration]);
     expect(result.audit.ranking[0]).not.toHaveProperty("sourceChoiceId");
-    expect(sent(1).text.format.schema.properties.ranking.items.properties).not.toHaveProperty("sourceUrls");
-    expect(sent(1).text.format.schema.properties.ranking.items.properties.sourceChoiceId.enum).toEqual(input(1).issues[0].sourceChoices.map((choice: Choice) => choice.id));
+    expect(sent(1).text.format.schema.properties.ranking.properties.huang.properties).not.toHaveProperty("sourceUrls");
+    expect(sent(1).text.format.schema.properties.ranking.properties.huang.properties.sourceChoiceId.enum).toEqual(input(1).issues[0].sourceChoices.map((choice: Choice) => choice.id));
   });
   test.each([undefined, null, "invented-choice"])("rejects a missing, malformed or unknown source choice ID: %j", async sourceChoiceId => {
     respond(discovery(), { ranking: [choiceRank(sourceChoiceId)], selection: selection() });
@@ -1025,7 +1079,7 @@ describe("daily cartoon candidate discovery and editorial ranking", () => {
       const otherChoice = ledger.issues.find((issue: { id: string }) => issue.id === "other").sourceChoices[0].id;
       return Response.json(completed({ ranking: [choiceRank(otherChoice), choiceRank(otherChoice, "other")], selection: selection() }));
     });
-    await expect(selectCartoonNews(day, now)).rejects.toMatchObject({ message, code: "ranking_sources_invalid" });
+    await expect(selectCartoonNews(day, now)).rejects.toMatchObject({ message, code: "response_schema_invalid" });
   });
   test("the response cannot add a raw source URL list beside a valid choice ID", async () => {
     fetchMock.mockResolvedValueOnce(Response.json(discovery()));
@@ -1128,10 +1182,11 @@ describe("daily cartoon candidate discovery and editorial ranking", () => {
     expect((await selectCartoonNews(day, now)).selection).toBeNull();
     expect(inspectMock).toHaveBeenCalledWith([urls[0]], expect.any(Object)); expect(fetchMock).toHaveBeenCalledTimes(1);
   });
-  test("empty discovery and unavailable articles return auditable abstentions", async () => {
+  test("empty discovery without verified leads and unavailable articles return auditable abstentions", async () => {
+    headlineMock.mockResolvedValueOnce([]);
     fetchMock.mockResolvedValueOnce(Response.json(discovery([], [])));
     expect(await selectCartoonNews(day, now)).toMatchObject({ selection: null, audit: { discoveredIssues: [], eligibleIssues: [], selectedIssueId: null } });
-    expect(inspectedUrls()).toEqual([urls[0]]); articles = urls.map(url => ({ status: "unavailable", url, reason: "fetch-unavailable" }));
+    expect(inspectedUrls()).toEqual([]); articles = urls.map(url => ({ status: "unavailable", url, reason: "fetch-unavailable" }));
     fetchMock.mockResolvedValueOnce(Response.json(discovery())); const result = await selectCartoonNews(day, now);
     expect(result.selection).toBeNull(); expect(result.audit.rejected.map(item => item.url)).toEqual(expect.arrayContaining(urls)); expect(result.audit.eligibleIssues).toEqual([]);
     expect(fetchMock).toHaveBeenCalledTimes(2);
@@ -1192,7 +1247,7 @@ describe("daily cartoon candidate discovery and editorial ranking", () => {
       const ledger = JSON.parse(JSON.parse(options!.body as string).input);
       const choices = ledger.issues[0].sourceChoices as Choice[];
       expect(choices.map(choice => choice.sourceUrls)).toEqual([urls]);
-      return exactResponse(completed({ ranking: [choiceRank(choices[0].id)], selections: copies([selection()]) }));
+      return exactResponse(completed({ ranking: assessments([choiceRank(choices[0].id)]), selections: copies([selection()]) }));
     });
     const result = await selectCartoonNews(day, now);
     expect(result.selection?.sources.map(source => source.url)).toEqual(urls);
@@ -1320,7 +1375,7 @@ describe("daily cartoon candidate discovery and editorial ranking", () => {
     fetchMock.mockResolvedValueOnce(exactResponse(discovery([issue("__proto__")], urls,
       [{ leadId: "lead-1", issueId: "__proto__" }])));
     await expect(selectCartoonNews(day, now)).rejects.toMatchObject({ message, code: "response_schema_invalid" });
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(sent(0).text.format.name).toBe("daily_news_discovery");
     expect(inspectMock).toHaveBeenCalledTimes(1);
     expect(inspectMock.mock.calls[0][0]).toEqual([urls[0]]);
@@ -1478,7 +1533,7 @@ describe("selection error and time boundaries", () => {
     });
     expect(JSON.stringify(vi.mocked(console.warn).mock.calls)).not.toContain("PRIVATE_OVERSIZED_TITLE");
     expect(inspectedUrls()).toEqual([urls[0]]);
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
   test.each(["TimeoutError", "AbortError"])("a %s preserves a fixed timeout code and elapsed time", async name => {
     fetchMock.mockImplementationOnce(async () => {

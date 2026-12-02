@@ -75,9 +75,8 @@ describe("dated broadcast running-order evidence", () => {
     ["visible date", (s: string) => s.replace("2026.11.06", "2026.11.05")],
     ["wrong program", (s: string) => s.replace("prog_cd=R1", "prog_cd=C2")],
     ["changed list markup", (s: string) => s.replace('id="article-list"', 'id="new-list"')],
-    ["nonconsecutive order", (s: string) => s.replace('id="chk-2"', 'id="chk-8"')],
-    ["article-id mismatch", (s: string) => s.replace('data-id="N1002"', 'data-id="N1009"')],
-    ["duplicate top story", (s: string) => s.replaceAll("N1002", "N1001")],
+    ["unverified first position", (s: string) => s.replace('id="chk-1"', 'id="chk-8"')],
+    ["first article-id mismatch", (s: string) => s.replace('data-id="N1001"', 'data-id="N1009"')],
     ["external story link", (s: string) => s.replace('/news/endPage.do?news_id=N1001', 'https://evil.example/news/endPage.do?news_id=N1001')],
   ])("rejects SBS %s while retaining independently available MBC evidence", async (_name, change) => {
     routes(change(sbsFixture()));
@@ -87,13 +86,48 @@ describe("dated broadcast running-order evidence", () => {
   test.each([
     ["published date", (s: string) => s.replace(day, "2026-11-05")],
     ["changed list markup", (s: string) => s.replace("list_area list_top", "list_area recommended")],
-    ["duplicate top story", (s: string) => s.replace("7654321_37004", "7654320_37004")],
     ["external URL", (s: string) => s.replace("https://imnews.imbc.com/replay/2026/nwdesk/article/7654320", "https://imnews.imbc.com.evil.example/replay/2026/nwdesk/article/7654320")],
     ["article from another program", (s: string) => s.replace("nwdesk/article/7654320", "nwtoday/article/7654320")],
     ["missing title", (s: string) => s.replace('class="tit ellipsis2"', 'class="sub"')],
   ])("rejects MBC %s while retaining independently available SBS evidence", async (_name, change) => {
     routes(sbsFixture(), change(mbcFixture()));
     expect((await load()).map(x => x.publisher)).toEqual(["SBS", "SBS", "SBS"]);
+  });
+
+  test.each([
+    ["nonconsecutive second position", (s: string) => s.replace('id="chk-2"', 'id="chk-8"')],
+    ["second article-id mismatch", (s: string) => s.replace('data-id="N1002"', 'data-id="N1009"')],
+    ["duplicate second story", (s: string) => s.replaceAll("N1002", "N1001")],
+    ["malformed second URL", (s: string) => s.replace('/news/endPage.do?news_id=N1002', 'https://[')],
+  ])("keeps the verified SBS first report when %s stops the later list", async (_name, change) => {
+    routes(change(sbsFixture()));
+    const sbs = (await load()).filter(item => item.publisher === "SBS");
+    expect(sbs).toHaveLength(1);
+    expect(sbs[0]).toMatchObject({ title: titles[0], prominence: { rank: 1 } });
+  });
+
+  test.each([
+    ["duplicate second story", (s: string) => s.replace("7654321_37004", "7654320_37004")],
+    ["unverifiable second title", (s: string) => s.replace(titles[1], "")],
+    ["malformed second URL", (s: string) => s.replace('https://imnews.imbc.com/replay/2026/nwdesk/article/7654321_37004.html', 'https://[')],
+  ])("keeps the verified MBC first report when %s stops the later list", async (_name, change) => {
+    routes(sbsFixture(), change(mbcFixture()));
+    const mbc = (await load()).filter(item => item.publisher === "MBC");
+    expect(mbc).toHaveLength(1);
+    expect(mbc[0]).toMatchObject({ title: titles[0], prominence: { rank: 1 } });
+  });
+
+  test("keeps two confirmed reports but never jumps over an unverified third item", async () => {
+    routes(sbsFixture().replace('id="chk-3"', 'id="chk-8"'), mbcFixture().replace(titles[2], ""));
+    const result = await load();
+    expect(result.map(item => [item.publisher, item.prominence.rank])).toEqual([["SBS", 1], ["SBS", 2], ["MBC", 1], ["MBC", 2]]);
+    expect(result.some(item => item.title === titles[3])).toBe(false);
+  });
+
+  test("a roundup before an unverified report cannot promote a later story to first", async () => {
+    routes(sbsFixture(["주요 뉴스", ...titles]).replace('id="chk-2"', 'id="chk-8"'),
+      mbcFixture(["뉴스데스크 오프닝", ...titles]).replace(titles[0], ""));
+    expect(await load()).toEqual([]);
   });
 
   test("ignores injected script/comment lists rather than discovering fake placement", async () => {
