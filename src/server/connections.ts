@@ -13,14 +13,16 @@ export const CONNECTION_BUCKET = "artworks";
 export function connectionsEnabled() { return process.env.DAILY_CONNECTION_ENABLED !== "false" && aiConfigured(); }
 const fresh = (row: Row, now: Date) => Boolean(row.claimed_at && Date.parse(row.claimed_at) >= now.getTime() - LEASE_MS);
 
-// Compare with the search's original clock so a same-day result does not become
-// obsolete just because its newsTo was capped before the current time.
+// Compare with the search's original clock: cached results do not become obsolete
+// merely because time advances. NULL means the current policy has no lower bound.
 function matchesNewsWindow(row: Row, now: Date) {
   const selected = new Date(row.selected_at ?? "");
   if (!Number.isFinite(selected.getTime()) || selected.getTime() > now.getTime()) return false;
   try {
     const expected = connectionNewsWindow(row.entry_date, selected);
-    return Date.parse(row.news_from) === Date.parse(expected.newsFrom) && Date.parse(row.news_to) === Date.parse(expected.newsTo);
+    const matchesStart = expected.newsFrom === null ? row.news_from === null
+      : Date.parse(row.news_from) === Date.parse(expected.newsFrom);
+    return matchesStart && Date.parse(row.news_to) === Date.parse(expected.newsTo);
   } catch { return false; }
 }
 
@@ -126,8 +128,8 @@ export async function processConnection(id?: string) {
     if (!await active()) { await releaseCancelled(); return { processed: true, status: "cancelled" }; }
     const drawingCheckpoint = job.stage === "drawing" && Boolean(job.image_prompt);
     if (!drawingCheckpoint || !matchesNewsWindow(job, new Date())) {
-      // A checkpoint from the former latest-news policy has no private snapshot
-      // left. Reuse only its public topic codes, then research the requested month.
+      // A checkpoint from a former date-limited policy has no private snapshot
+      // left. Reuse only its public topic codes for the current unrestricted search.
       const { topics } = drawingCheckpoint
         ? { topics: (Array.isArray(job.topics) ? job.topics : []).filter((code: unknown): code is ConnectionTopic => typeof code === "string" && Object.hasOwn(CONNECTION_TOPICS, code)) }
         : await extractConnectionTopics({ entries: job.entry_snapshot, artworkSummary: job.artwork_summary, artworkTags: job.artwork_tags ?? [] });
@@ -144,7 +146,7 @@ export async function processConnection(id?: string) {
         const saved = await update({ status: "no_match", topics, selected_at: now.toISOString(), news_from: window.newsFrom, news_to: window.newsTo,
           completed_at: now.toISOString(), claimed_at: null, claim_token: null, entry_snapshot: [], artwork_summary: null, artwork_tags: [],
           headline: null, summary: null, connection_reason: null, caption: null, sources: [], image_prompt: null,
-          image_path: null, error_message: "일기 날짜 기준 이전 한 달의 보도에서 기록과 충분히 관련 있는 뉴스를 찾지 못했어요." });
+          image_path: null, error_message: "기록과 충분히 관련 있고 출처를 확인할 수 있는 뉴스를 찾지 못했어요. 잠시 후 다시 연결해 주세요." });
         if (saved.error) throw saved.error;
         if (saved.data) await removeOwn(job.image_path);
         return { processed: true, status: saved.data ? "no_match" : "superseded" };

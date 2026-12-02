@@ -14,7 +14,7 @@ import { CONNECTION_BUCKET, processConnection } from "../src/server/connections"
 
 const date = "2020-01-02";
 const now = new Date("2026-11-25T12:00:00Z");
-const window = { newsFrom: "2019-12-01T15:00:00.000Z", newsTo: "2020-01-02T14:59:59.999Z" };
+const window = { newsFrom: null, newsTo: now.toISOString() };
 const userId = "alice";
 const id = "connection-id";
 const token = "aaa111";
@@ -188,7 +188,7 @@ describe("connection research and image phases", () => {
     expect(dependencies.selectConnectionNews).toHaveBeenCalledWith(["transport"], date, now);
   });
 
-  test("an old checkpoint with no matching monthly news clears its obsolete article and prompt", async () => {
+  test("an old checkpoint with no relevant news clears its obsolete article and prompt", async () => {
     const f = fixture({ drawing: true });
     Object.assign(f.row, { news_from: "2026-11-18T15:00:00Z", topics: ["transport"], headline: "Old headline", sources: news.sources });
     dependencies.selectConnectionNews.mockResolvedValue(null);
@@ -206,13 +206,14 @@ describe("connection research and image phases", () => {
     expect(f.remove).not.toHaveBeenCalled();
   });
 
-  test.each(["empty-topics", "no-news"])("%s becomes no_match with the diary month window and no image request", async reason => {
+  test.each(["empty-topics", "no-news"])("%s becomes no_match without a publication lower bound and no image request", async reason => {
     const f = fixture({ previousImage: true });
     if (reason === "empty-topics") dependencies.extractConnectionTopics.mockResolvedValue({ topics: [] });
     else dependencies.selectConnectionNews.mockResolvedValue(null);
     expect(await processConnection(id)).toEqual({ processed: true, status: "no_match" });
     expect(f.row).toMatchObject({ status: "no_match", news_from: window.newsFrom, news_to: window.newsTo,
       claimed_at: null, claim_token: null, entry_snapshot: [], artwork_summary: null, artwork_tags: [], image_path: null });
+    expect(f.row.error_message).not.toMatch(/한 달|한달|이전/);
     if (reason === "empty-topics") expect(dependencies.selectConnectionNews).not.toHaveBeenCalled();
     expect(dependencies.illustrate).not.toHaveBeenCalled(); expect(f.upload).not.toHaveBeenCalled();
     expect(f.remove).toHaveBeenCalledWith([previousPath]);
