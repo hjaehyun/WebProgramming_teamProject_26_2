@@ -326,7 +326,8 @@ describe("direct article evidence", () => {
 
   test("distinguishes failed body reads from HTTP failures and caps reported byte counts", async () => {
     const readerError = Object.assign(new Error("PRIVATE_STREAM_ERROR"), { cause: { code: "ECONNRESET" } });
-    fetchMock.mockResolvedValueOnce(new Response(new ReadableStream({ start(controller) { controller.error(readerError); } }), { headers: { "content-type": "text/html" } }));
+    const failedStream = () => new Response(new ReadableStream({ start(controller) { controller.error(readerError); } }), { headers: { "content-type": "text/html" } });
+    fetchMock.mockImplementationOnce(async () => failedStream()).mockImplementationOnce(async () => failedStream());
     expect((await inspectNewsArticles([urls[0]], options()))[0]).toMatchObject({ status: "unavailable", fetchDiagnostic: {
       code: "stream_read", phase: "body", httpStatus: 200, bytesRead: 0, networkCode: "ECONNRESET",
     } });
@@ -335,6 +336,74 @@ describe("direct article evidence", () => {
       code: "stream_size", phase: "body", httpStatus: 200, bytesRead: 1_000_001,
     } });
     expect(JSON.stringify(vi.mocked(console.warn).mock.calls)).not.toContain("PRIVATE_STREAM_ERROR");
+  });
+
+  test.each([408, 500, 502, 503, 504])("recovers a temporary HTTP %i once with the same verified article rules", async status => {
+    fetchMock.mockResolvedValueOnce(new Response("temporary", { status })).mockResolvedValueOnce(response(html()));
+    const [result] = await inspectNewsArticles([urls[0]], options());
+    expect(result).toMatchObject({ status: "verified", url: urls[0], body });
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([urls[0], urls[0]]);
+  });
+
+  test.each(["ECONNRESET", "UND_ERR_SOCKET", "EAI_AGAIN"])("recovers a recognized temporary %s transport error", async networkCode => {
+    fetchMock.mockRejectedValueOnce(Object.assign(new TypeError("PRIVATE_NETWORK"), { cause: { code: networkCode } }))
+      .mockResolvedValueOnce(response(html()));
+    expect((await inspectNewsArticles([urls[0]], options()))[0].status).toBe("verified");
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(JSON.stringify(vi.mocked(console.warn).mock.calls)).not.toContain("PRIVATE_NETWORK");
+  });
+
+  test.each([401, 403, 429])("does not retry an access refusal HTTP %i", async status => {
+    fetchMock.mockImplementation(async () => new Response("denied", { status }));
+    expect((await inspectNewsArticles([urls[0]], options()))[0]).toMatchObject({ status: "unavailable", fetchDiagnostic: { httpStatus: status } });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  test.each(["CERT_HAS_EXPIRED", "UNABLE_TO_VERIFY_LEAF_SIGNATURE", "DEPTH_ZERO_SELF_SIGNED_CERT", "ERR_TLS_CERT_ALTNAME_INVALID"])(
+    "does not retry or bypass certificate failure %s", async networkCode => {
+      fetchMock.mockRejectedValue(Object.assign(new TypeError("certificate"), { cause: { code: networkCode } }));
+      expect((await inspectNewsArticles([urls[0]], options()))[0]).toMatchObject({ status: "unavailable", fetchDiagnostic: { networkCode } });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  test("honors a server's Retry-After without starting an immediate retry", async () => {
+    fetchMock.mockImplementation(async () => new Response("unavailable", { status: 503, headers: { "retry-after": "60" } }));
+    expect((await inspectNewsArticles([urls[0]], options()))[0]).toMatchObject({ status: "unavailable", fetchDiagnostic: { httpStatus: 503, retryAfter: true } });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  test("finishes every initial article before spending at most two extra requests", async () => {
+    const many = Array.from({ length: 4 }, (_, i) => `${urls[0]}${i}`), seen = new Set<string>();
+    fetchMock.mockImplementation(async url => {
+      const key = String(url);
+      if (!seen.has(key)) { seen.add(key); return new Response("unavailable", { status: 503 }); }
+      return response(html());
+    });
+    const result = await inspectNewsArticles(many, options());
+    expect(fetchMock.mock.calls.slice(0, 4).map(([url]) => url)).toEqual(many);
+    expect(fetchMock.mock.calls.slice(4).map(([url]) => url)).toEqual(many.slice(0, 2));
+    expect(result.map(item => item.status)).toEqual(["verified", "verified", "unavailable", "unavailable"]);
+    expect(fetchMock).toHaveBeenCalledTimes(6);
+  });
+
+  test("never retries a repeatedly failing URL more than once", async () => {
+    fetchMock.mockImplementation(async () => new Response("unavailable", { status: 503 }));
+    expect((await inspectNewsArticles([urls[0]], options()))[0]).toMatchObject({ status: "unavailable", fetchDiagnostic: { httpStatus: 503 } });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  test("leaves the original failure when the remaining batch budget is too short", async () => {
+    const started = Date.now(), clock = vi.spyOn(Date, "now").mockReturnValue(started);
+    fetchMock.mockImplementation(async () => { clock.mockReturnValue(started + 901); return new Response("unavailable", { status: 503 }); });
+    expect((await inspectNewsArticles([urls[0]], { deadline: started + 1000 }))[0]).toMatchObject({ status: "unavailable", fetchDiagnostic: { httpStatus: 503 } });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  test("a successful retry still rejects missing article metadata and body", async () => {
+    fetchMock.mockResolvedValueOnce(new Response("unavailable", { status: 503 })).mockResolvedValueOnce(response("<html>news shell</html>"));
+    expect((await inspectNewsArticles([urls[0]], options()))[0]).toMatchObject({ status: "unavailable", reason: "article-metadata-or-body" });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
   test("diagnostics do not turn a fetched but unverified article into accepted evidence", async () => {

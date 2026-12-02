@@ -89,17 +89,21 @@ function sbsHeadlines(raw: string, date: string, archive: string) {
   const items = [...lists[0][2].matchAll(/<li\b[^>]*>([\s\S]*?)<\/li\s*>/gi)];
   if (!items.length || items.length > 100) return [];
   const headlines: BroadcastHeadline[] = [], seen = new Set<string>();
+  // Preserve only a verified consecutive prefix. An unreadable later item cannot
+  // invalidate the first report, and no later item may jump over that gap.
   for (const [index, item] of items.entries()) {
     const anchors = [...item[1].matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a\s*>/gi)];
     const checkboxes = [...item[1].matchAll(/<input\b[^>]*>/gi)].filter(m => attribute(m[0], "type") === "checkbox");
-    if (anchors.length !== 1 || checkboxes.length !== 1 || attribute(checkboxes[0][0], "id") !== `chk-${index + 1}`) return [];
-    const article = new URL(attribute(anchors[0][1], "href") ?? "", SBS), id = article.searchParams.get("news_id");
-    if (article.origin !== SBS || article.pathname !== "/news/endPage.do" || !/^N\d+$/.test(id ?? "") || article.username || article.password || id !== attribute(checkboxes[0][0], "data-id") || seen.has(id!)) return [];
+    if (anchors.length !== 1 || checkboxes.length !== 1 || attribute(checkboxes[0][0], "id") !== `chk-${index + 1}`) break;
+    let article: URL;
+    try { article = new URL(attribute(anchors[0][1], "href") ?? "", SBS); } catch { break; }
+    const id = article.searchParams.get("news_id");
+    if (article.origin !== SBS || article.pathname !== "/news/endPage.do" || !/^N\d+$/.test(id ?? "") || article.username || article.password || id !== attribute(checkboxes[0][0], "data-id") || seen.has(id!)) break;
     seen.add(id!);
     const titles = [...anchors[0][2].matchAll(/<strong\b[^>]*>([\s\S]*?)<\/strong\s*>/gi)];
-    if (titles.length !== 1) return [];
+    if (titles.length !== 1) break;
     const title = cleanTitle(titles[0][1].replace(/<em\b[^>]*>[\s\S]*?<\/em\s*>/gi, ""));
-    if (!title) return [];
+    if (!title) break;
     if (!overview(title)) headlines.push(result(title, `${SBS}/news/endPage.do?news_id=${id}`, headlines.length + 1, date, "sbs", archive));
     if (headlines.length === MAX_HEADLINES) break;
   }
@@ -118,19 +122,21 @@ function mbcHeadlines(raw: string, date: string, archive: string) {
   const items = [...list[2].matchAll(/<li\b([^>]*)>([\s\S]*?)<\/li\s*>/gi)];
   if (!items.length || items.length > 30) return [];
   const headlines: BroadcastHeadline[] = [], seen = new Set<string>();
+  // Stop at the first unverified item; never promote a later report across it.
   for (const item of items) {
-    if (!hasClass(item[1], "item")) return [];
+    if (!hasClass(item[1], "item")) break;
     const anchors = [...item[2].matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a\s*>/gi)];
-    if (anchors.length !== 1) return [];
-    const article = new URL(attribute(anchors[0][1], "href") ?? "", MBC);
-    if (article.origin !== MBC || article.username || article.password || article.search || article.hash || !new RegExp(`^/replay/${date.slice(0, 4)}/nwdesk/article/\\d+_\\d+\\.html$`).test(article.pathname) || seen.has(article.href)) return [];
+    if (anchors.length !== 1) break;
+    let article: URL;
+    try { article = new URL(attribute(anchors[0][1], "href") ?? "", MBC); } catch { break; }
+    if (article.origin !== MBC || article.username || article.password || article.search || article.hash || !new RegExp(`^/replay/${date.slice(0, 4)}/nwdesk/article/\\d+_\\d+\\.html$`).test(article.pathname) || seen.has(article.href)) break;
     seen.add(article.href);
     const titles = [...anchors[0][2].matchAll(/<span\b[^>]*>/gi)].filter(m => hasClass(m[0], "tit"));
-    if (titles.length !== 1) return [];
+    if (titles.length !== 1) break;
     const titleStart = titles[0].index! + titles[0][0].length;
     const titleEnd = anchors[0][2].indexOf("</span>", titleStart);
     const title = titleEnd < 0 ? null : cleanTitle(anchors[0][2].slice(titleStart, titleEnd));
-    if (!title) return [];
+    if (!title) break;
     if (!overview(title)) headlines.push(result(title, article.href, headlines.length + 1, date, "mbc", archive));
     if (headlines.length === MAX_HEADLINES) break;
   }

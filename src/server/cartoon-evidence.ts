@@ -85,6 +85,7 @@ export type ArticleFetchDiagnostic = {
   code: "deadline" | "timeout" | "http_status" | "redirect" | "content_type" | "declared_size" | "stream_size" | "missing_body" | "network" | "stream_read";
   phase: "request" | "headers" | "body"; httpStatus?: number; durationMs: number; bytesRead?: number;
   networkCode?: typeof networkCodes[number];
+  retryAfter?: true;
 };
 export type ArticleInspection = ({ status: "verified" } & ArticleEvidence) |
   { status: "invalid" | "unavailable"; url: string; reason: string; fetchDiagnostic?: ArticleFetchDiagnostic };
@@ -275,11 +276,12 @@ class ArticleFetchFailure extends Error {
 
 async function fetchHtml(url: string, deadline: number, maxBytes = MAX_HTML_BYTES): Promise<string> {
   const started = Date.now();
-  let phase: ArticleFetchDiagnostic["phase"] = "request", httpStatus: number | undefined, bytes = 0;
+  let phase: ArticleFetchDiagnostic["phase"] = "request", httpStatus: number | undefined, bytes = 0, retryAfter = false;
   const failure = (code: ArticleFetchDiagnostic["code"], networkCode?: ArticleFetchDiagnostic["networkCode"]) => new ArticleFetchFailure({
     code, phase, durationMs: Math.min(60_000, Math.max(0, Date.now() - started)),
     ...(httpStatus !== undefined ? { httpStatus } : {}), ...(phase === "body" ? { bytesRead: Math.min(bytes, maxBytes + 1) } : {}),
     ...(networkCode ? { networkCode } : {}),
+    ...(retryAfter ? { retryAfter: true as const } : {}),
   });
   try {
     const remaining = Math.min(REQUEST_TIMEOUT, deadline - started);
@@ -294,7 +296,11 @@ async function fetchHtml(url: string, deadline: number, maxBytes = MAX_HTML_BYTE
       throw failure(code);
     };
     if (response.redirected || (response.status >= 300 && response.status < 400)) rejectResponse("redirect");
-    if (!response.ok) rejectResponse("http_status");
+    if (!response.ok) {
+      // Preserve only presence, never the arbitrary response header itself.
+      retryAfter = Boolean(response.headers.get("retry-after")?.trim());
+      rejectResponse("http_status");
+    }
     if (!/^(?:text\/html|application\/xhtml\+xml)(?:;|$)/i.test(response.headers.get("content-type") ?? "")) rejectResponse("content_type");
     const declared = Number(response.headers.get("content-length"));
     if (Number.isFinite(declared) && declared > maxBytes) rejectResponse("declared_size");
@@ -339,7 +345,7 @@ async function boundedMap<T, U>(values: T[], run: (value: T) => Promise<U>): Pro
 export async function inspectNewsArticles(urls: string[], options: { deadline: number; maxArticles?: number }): Promise<ArticleInspection[]> {
   const limit = Math.max(0, Math.min(24, Math.floor(options.maxArticles ?? 20)));
   const unique = [...new Set(urls.map(url => normalizeNewsArticleUrl(url)?.url ?? url))].slice(0, limit);
-  return boundedMap(unique, async raw => {
+  const inspect = async (raw: string): Promise<ArticleInspection> => {
     const article = normalizeNewsArticleUrl(raw);
     if (!article) return { status: "invalid", url: raw, reason: "unsupported-article" };
     try {
@@ -351,7 +357,25 @@ export async function inspectNewsArticles(urls: string[], options: { deadline: n
       if (fetchDiagnostic) console.warn("[cartoon-evidence] article fetch failed", { domain: article.domain, ...fetchDiagnostic });
       return { status: "unavailable", url: article.url, reason: "fetch-unavailable", ...(fetchDiagnostic ? { fetchDiagnostic } : {}) };
     }
+  };
+  const results = await boundedMap(unique, inspect);
+  // Give every candidate its first attempt before spending spare time on a
+  // temporary transport failure. Dates, bodies and source rules are rechecked.
+  const retries = results.flatMap((result, index) => {
+    if (result.status !== "unavailable" || result.reason !== "fetch-unavailable") return [];
+    const diagnostic = result.fetchDiagnostic;
+    if (!diagnostic || diagnostic.retryAfter) return [];
+    const transientHttp = diagnostic.code === "http_status" && (diagnostic.httpStatus === 408 ||
+      typeof diagnostic.httpStatus === "number" && diagnostic.httpStatus >= 500 && diagnostic.httpStatus <= 599);
+    const transientConnection = (diagnostic.code === "network" || diagnostic.code === "stream_read") &&
+      ["ECONNRESET", "UND_ERR_SOCKET", "EAI_AGAIN"].includes(diagnostic.networkCode ?? "");
+    return transientHttp || transientConnection ? [index] : [];
+  }).slice(0, 2);
+  await boundedMap(retries, async index => {
+    // Do not turn a nearly exhausted batch into a second wave of tiny timeouts.
+    if (options.deadline - Date.now() >= 1000) results[index] = await inspect(unique[index]);
   });
+  return results;
 }
 
 /** These snapshots measure linked presence only, never visual rank, lead status, or historical placement. */
