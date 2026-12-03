@@ -74,6 +74,8 @@
 
 /* These wrappers leave the existing phone layout intact. */
 .journal, .outcome { display: contents; }
+/* With .outcome as contents its children sit in the scrolling .feed column; keep their height there. */
+.outcome > * { flex-shrink: 0; }
 .desktopNote { display: none; }
 
 @media (min-width: 1024px) {

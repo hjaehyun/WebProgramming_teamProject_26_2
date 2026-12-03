@@ -72,13 +72,17 @@ function Gallery({ month, today }) {
           ))}
           {cells.map((c) => {
             if (c.kind === "blank") return <div key={c.key} className={s.blank} />;
-            if (c.kind === "art")
+            if (c.kind === "art") {
+              const art = db.artworks[c.key];
+              const state = art.status === "failed" ? "failed" : art.status !== "ready" ? "drawing" : null;
               return (
-                <Link key={c.key} href={`/gallery/${c.key}`} className={s.tile} aria-label={`${monthDay(c.key)} 그림 보기`}>
-                  <Picture scene={db.artworks[c.key].scene} imageUrl={db.artworks[c.key].imageUrl} imageError={db.artworks[c.key].imageError} alt={db.artworks[c.key].summary} />
-                  <span className={s.dnum}>{c.day} {db.artworks[c.key].status === "failed" ? "· 실패" : db.artworks[c.key].status !== "ready" ? "· 생성 중" : ""}</span>
+                <Link key={c.key} href={`/gallery/${c.key}`} className={s.tile} aria-label={`${monthDay(c.key)} 그림 보기${state === "failed" ? ", 생성 실패" : state ? ", 그리는 중" : ""}`}>
+                  <Picture scene={art.scene} imageUrl={art.imageUrl} imageError={art.imageError} alt={art.summary} />
+                  <span className={s.dnum}>{c.day}</span>
+                  {state && <span className={`${s.statusMark} ${state === "failed" ? s.failMark : s.drawMark}`} aria-hidden="true">{state === "failed" ? "!" : ""}</span>}
                 </Link>
               );
+            }
             if (c.kind === "today")
               return (
                 <Link key={c.key} href="/today" className={s.today} aria-label={`오늘 기록하기, 조각글 ${c.entryCount}개`}>

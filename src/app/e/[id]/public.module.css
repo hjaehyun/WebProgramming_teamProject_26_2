@@ -5,7 +5,7 @@
 .privateNote + .head { padding-top: 16px; }
 .head { flex-shrink: 0; padding: 32px 28px 8px; display: flex; flex-direction: column; gap: 6px; }
 .owner { font-size: 12px; color: #A9A49B; letter-spacing: 0.04em; }
-.head h1 { margin: 0; font-size: 38px; font-weight: 700; line-height: 1.1; }
+.head h1 { margin: 0; font-size: 38px; font-weight: 700; line-height: 1.1; word-break: keep-all; overflow-wrap: anywhere; }
 .head p { margin: 0; font-size: 14px; color: #CFCAC1; }
 /* safe center + scroll: with the song card the content can be taller than a phone screen */
 .main { flex: 1; min-height: 0; overflow-y: auto; padding: 20px 28px; display: flex; flex-direction: column; justify-content: safe center; gap: 18px; }

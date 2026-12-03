@@ -35,6 +35,13 @@ describe("short labels on a narrow phone", () => {
     keepsWords("src/app/gallery/gallery.module.css", ".connection > span:nth-child(2)");
   });
 
+  test("long exhibition titles break between words on my and the public exhibition (\"전/시 제목\")", () => {
+    for (const [file, selector] of [["src/app/exhibition/exhibition.module.css", ".title h1"], ["src/app/e/[id]/public.module.css", ".head h1"]]) {
+      expect(rule(css(file), selector), file).toMatch(/word-break:\s*keep-all/);
+      expect(rule(css(file), selector), file).toMatch(/overflow-wrap:\s*anywhere/);
+    }
+  });
+
   test("the style badge under a picture keeps its width beside a long failure message (\"수채/화\")", () => {
     const detail = css("src/app/gallery/[date]/detail.module.css");
     expect(rule(detail, ".badge")).toMatch(/flex-shrink:\s*0/);

@@ -162,6 +162,34 @@ describe("journal date pages without an artwork", () => {
     expect(html).toContain('max="2026-11"');
   });
 
+  test("a finished day shows its fragments right after the picture, before the cartoon, news and song cards", () => {
+    mocks.store.mockReturnValue(state({ artworks: { [date]: { date, status: "ready", style: "water", frame: "basic", entries: [entry], tags: [], summary: "산책", scene: "park", canRetry: true } } }));
+    const html = renderToStaticMarkup(createElement(DetailPage));
+    const at = (text: string) => { const i = html.indexOf(text); expect(i, text).toBeGreaterThan(-1); return i; };
+    expect(at("AI가 정리한 장면")).toBeLessThan(at("그날의 조각 1개"));
+    expect(at("그날의 조각 1개")).toBeLessThan(at("이날의 만평과 나란히 보기"));
+    expect(at("그날의 조각 1개")).toBeLessThan(at("내 하루와 이어지는 뉴스 보기"));
+  });
+
+  test("day buttons are a labelled pair, not a second ‹ beside the back button", () => {
+    const html = renderToStaticMarkup(createElement(DetailPage));
+    expect(html).toMatch(/<div[^>]*role="group"[^>]*aria-label="날짜 이동"[^>]*>[\s\S]*?전날[\s\S]*?다음날[\s\S]*?<\/div>/);
+    expect(html).toMatch(/<button[^>]*aria-label="전날 기록"[^>]*>[\s\S]*?전날(?:<\/span>)?<\/button>/);
+    expect(html).not.toMatch(/<button class="icon-btn" aria-label="전날 기록"/);
+  });
+
+  test("calendar tiles mark failed and unfinished pictures with a small sign, not text that wraps over the picture", () => {
+    const art = (day: string, status: string) => ({ date: day, status, scene: "day", summary: "산책", entries: [entry] });
+    mocks.store.mockReturnValue(state({ artworks: { "2026-11-20": art("2026-11-20", "failed"), "2026-11-21": art("2026-11-21", "processing"), "2026-11-22": art("2026-11-22", "ready") } }));
+    const html = renderToStaticMarkup(createElement(GalleryPage));
+    expect(html).toContain('aria-label="11월 20일 그림 보기, 생성 실패"');
+    expect(html).toContain('aria-label="11월 21일 그림 보기, 그리는 중"');
+    expect(html).toContain('aria-label="11월 22일 그림 보기"');
+    expect(html).not.toContain("· 실패");
+    expect(html).not.toContain("· 생성 중");
+    expect(html).toMatch(/<span class="[^"]*dnum[^"]*">20<\/span>/);
+  });
+
   test("a query-selected older month is shown even when the account has no pictures", () => {
     mocks.search.mockReturnValue(new URLSearchParams("month=1982-03"));
     const html = renderToStaticMarkup(createElement(GalleryPage));

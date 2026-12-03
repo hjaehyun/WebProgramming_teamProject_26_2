@@ -130,7 +130,7 @@ function Edition({ requestedDate, today, autoRequested }) {
         </section>
 
         <div className={s.viewModes} role="group" aria-label="그림 보기 방식">
-          {[["both", "두 장면 비교"], ["cartoon", "하루만평"], ["personal", "내 하루"]].map(([value, label]) => (
+          {[["both", "나란히"], ["cartoon", "만평 크게"], ["personal", "내 하루 크게"]].map(([value, label]) => (
             <button key={value} type="button" aria-pressed={mode === value} className={mode === value ? s.activeMode : ""} onClick={() => setMode(value)}>{label}</button>
           ))}
         </div>

@@ -1,7 +1,7 @@
 .main { padding: 28px 16px 20px; display: flex; flex-direction: column; gap: 18px; }
 .titleRow { display: flex; align-items: flex-start; gap: 8px; }
 .title { flex: 1; min-width: 0; padding: 0 8px; display: flex; flex-direction: column; gap: 6px; }
-.title h1 { margin: 0; font-size: 38px; font-weight: 700; line-height: 1.1; }
+.title h1 { margin: 0; font-size: 38px; font-weight: 700; line-height: 1.1; word-break: keep-all; overflow-wrap: anywhere; }
 .title p { margin: 0; font-size: 14px; color: var(--ink-2); }
 
 .vis { display: flex; flex-direction: column; gap: 10px; padding: 12px 14px; }
@@ -19,8 +19,8 @@
 .worksHead h2 { margin: 0; font-size: 15px; font-weight: 700; }
 .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .work { margin: 0; display: flex; flex-direction: column; gap: 6px; }
-.workArt { position: relative; border-radius: 12px; overflow: hidden; display: block; }
-.workFramed { position: relative; display: block; }
+.workArt { position: relative; border-radius: 12px; overflow: hidden; display: block; text-decoration: none; }
+.workFramed { position: relative; display: block; text-decoration: none; }
 .no { position: absolute; left: 8px; top: 8px; min-width: 22px; height: 22px; border-radius: 11px; background: #FFFFFF; font-size: 12px; font-weight: 700; color: var(--ink); display: flex; align-items: center; justify-content: center; }
 /* On a frame the badge sits on the top-right corner, so it never covers the diary date (left of the
    top row; the exhibition shows no weather on the right). */

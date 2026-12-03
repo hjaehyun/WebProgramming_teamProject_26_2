@@ -4,7 +4,7 @@
   --ink: #23211D;
   --ink-2: #4A463F;
   --muted: #6B665E;
-  --faint: #8A847A;
+  --faint: #757068;
   --line: #E6E1D8;
   --line-2: #D8D2C7;
   --soft: #EFEBE4;
@@ -89,7 +89,8 @@ input::placeholder { color: var(--faint); }
 .bar { padding: 12px 20px 20px; border-top: 1px solid var(--line); background: var(--surface); }
 
 /* Header with back button */
-.topbar { height: 60px; padding: 8px 8px 0; display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+/* A size container, so header controls can follow the header's own width (also inside the 340px PC phone frame). */
+.topbar { height: 60px; padding: 8px 8px 0; display: flex; align-items: center; gap: 4px; flex-shrink: 0; container-type: inline-size; }
 .topbar h1 { margin: 0; flex: 1; font-size: 17px; font-weight: 700; word-break: keep-all; }
 .topbar a { color: var(--ink); }
 /* A full date title ("2026년 11월 29일 (일)") is 10px too wide beside three buttons below 360px. */
@@ -120,6 +121,19 @@ input::placeholder { color: var(--faint); }
 .art-frame { border-radius: 12px; overflow: hidden; display: block; }
 .art { width: 100%; aspect-ratio: 1; display: block; }
 .art-img { object-fit: cover; height: auto; }
+/* A picture that could not be loaded keeps its square. The text needs room: small boxes (calendar,
+   picking grid, framed exhibition rows) show only the sign, large ones add the refresh hint. */
+.art-error { container-type: inline-size; width: 100%; aspect-ratio: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 8px; background: var(--soft); color: var(--muted); text-align: center; }
+.art-error-icon { width: 30%; max-width: 44px; height: auto; flex-shrink: 0; }
+.art-error-text, .art-error-hint { font-size: 12px; line-height: 1.4; word-break: keep-all; overflow-wrap: anywhere; }
+.art-error-hint { display: none; }
+@container (max-width: 139px) {
+  .art-error-text { display: none; }
+}
+@container (min-width: 240px) {
+  .art-error-text { font-size: 14px; color: var(--ink-2); }
+  .art-error-hint { display: block; }
+}
 
 /* Animations */
 .pop { animation: pop .28s ease-out; }

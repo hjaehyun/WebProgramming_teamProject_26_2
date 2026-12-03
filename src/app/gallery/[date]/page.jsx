@@ -216,12 +216,15 @@ function Detail({ date, today }) {
   return (
     <div className={s.detail} onClickCapture={guardLink}>
       <TopBar title={`${Number(date.slice(0, 4))}년 ${longDate(date)}`} back={`/gallery?month=${date.slice(0, 7)}`}>
-        <button className="icon-btn" aria-label="전날 기록" disabled={!older || entrySaving || redrawing || removing || connecting} onClick={() => older && navigate(`/gallery/${older}`, true)}>
-          <IconBack />
-        </button>
-        <button className="icon-btn" aria-label="다음날 기록" disabled={!newer || entrySaving || redrawing || removing || connecting} onClick={() => newer && navigate(`/gallery/${newer}`, true)}>
-          <IconNext />
-        </button>
+        {/* Words beside the arrows: a bare ‹ here read as a second back button. */}
+        <div className={s.dayNav} role="group" aria-label="날짜 이동">
+          <button className={s.dayBtn} aria-label="전날 기록" disabled={!older || entrySaving || redrawing || removing || connecting} onClick={() => older && navigate(`/gallery/${older}`, true)}>
+            <IconBack /><span className={s.dayLabel}>전날</span>
+          </button>
+          <button className={s.dayBtn} aria-label="다음날 기록" disabled={!newer || entrySaving || redrawing || removing || connecting} onClick={() => newer && navigate(`/gallery/${newer}`, true)}>
+            <span className={s.dayLabel}>다음날</span><IconNext />
+          </button>
+        </div>
       </TopBar>
 
       <main className={`scroll ${s.main}`}>
@@ -270,24 +273,6 @@ function Detail({ date, today }) {
         </div>
 
         <div className={s.journalColumn}>
-        <Link href={`/cartoon?date=${encodeURIComponent(date)}`} className={s.cartoonLink}>
-          <span><small>같은 날, 다른 시선</small><strong>이날의 만평과 나란히 보기</strong></span><IconNext />
-        </Link>
-        <button type="button" className={s.connectionLink} onClick={openConnection} disabled={entrySaving || connecting || redrawing || removing || !!(draft.trim() && !editable) || !!(editingId && !draft.trim())}>
-          <span><small>하루연결 · 내 기록과 관련된 뉴스로</small><strong>{connecting ? "조각을 저장하고 있어요…" : "내 하루와 이어지는 뉴스 보기"}</strong><span>{draft.trim() && !editable && !connecting ? "그림 완성 후 입력한 조각을 저장하고 이동해 주세요." : draft.trim() ? "입력 중인 조각을 저장하고 이동해요." : "그림이 없어도 글로 연결할 수 있어요."}</span></span><IconNext />
-        </button>
-
-        {art && <SongCard
-          available={!!db.capabilities?.music}
-          song={art.song}
-          busy={songBusy || redrawing}
-          liked={!!art.song && liked === art.song.id}
-          note={db.capabilities?.music ? (songNote?.date === date ? songNote.text : null) : "노래 추천 연결 준비 중"}
-          onRequest={() => song(false)}
-          onReroll={() => song(true)}
-          onLike={() => art.song && like(art.song.id)}
-        />}
-
         <section className={s.entries}>
           <h2>그날의 조각 {entries.length}개</h2>
           {art?.entriesChanged && ["ready", "failed"].includes(art.status) && (
@@ -369,6 +354,24 @@ function Detail({ date, today }) {
             </div>
           )}
         </section>
+
+        {art && <SongCard
+          available={!!db.capabilities?.music}
+          song={art.song}
+          busy={songBusy || redrawing}
+          liked={!!art.song && liked === art.song.id}
+          note={db.capabilities?.music ? (songNote?.date === date ? songNote.text : null) : "노래 추천 연결 준비 중"}
+          onRequest={() => song(false)}
+          onReroll={() => song(true)}
+          onLike={() => art.song && like(art.song.id)}
+        />}
+
+        <Link href={`/cartoon?date=${encodeURIComponent(date)}`} className={s.cartoonLink}>
+          <span><small>같은 날, 다른 시선</small><strong>이날의 만평과 나란히 보기</strong></span><IconNext />
+        </Link>
+        <button type="button" className={s.connectionLink} onClick={openConnection} disabled={entrySaving || connecting || redrawing || removing || !!(draft.trim() && !editable) || !!(editingId && !draft.trim())}>
+          <span><small>하루연결 · 내 기록과 관련된 뉴스로</small><strong>{connecting ? "조각을 저장하고 있어요…" : "내 하루와 이어지는 뉴스 보기"}</strong><span>{draft.trim() && !editable && !connecting ? "그림 완성 후 입력한 조각을 저장하고 이동해 주세요." : draft.trim() ? "입력 중인 조각을 저장하고 이동해요." : "그림이 없어도 글로 연결할 수 있어요."}</span></span><IconNext />
+        </button>
         </div>
       </main>
 
