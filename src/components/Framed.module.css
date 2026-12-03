@@ -11,6 +11,8 @@
 .diary .top { display: grid; grid-template-columns: minmax(0, 1fr) auto; border-bottom: .14em solid #3A3631; font-family: var(--font-hand); font-size: 1.05em; line-height: 1.2; }
 .diary .top > span { padding: .35em .6em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .diary .top > span + span { border-left: .14em solid #3A3631; }
+/* In the small exhibition grid the em scale would make the date 9.5px; keep it readable. */
+.sm.diary .top { font-size: 11px; }
 .diary .mat { padding: .55em; border-bottom: .14em solid #3A3631; }
 .grid { display: grid; grid-template-columns: repeat(10, minmax(0, 1fr)); }
 .grid i { font-style: normal; aspect-ratio: 1; display: grid; place-items: center; overflow: hidden; font-family: var(--font-hand); font-size: 1.15em; line-height: 1; border-right: 1px solid #D9CFBD; border-bottom: 1px solid #D9CFBD; }

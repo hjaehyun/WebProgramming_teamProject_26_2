@@ -1,6 +1,6 @@
 .trigger { position: relative; padding: 0; border: 0; cursor: zoom-in; color: inherit; }
 .trigger:focus-visible { outline: 3px solid #647db9; outline-offset: 3px; }
-.hint { position: absolute; right: 6px; bottom: 6px; padding: 4px 7px; border-radius: 4px; background: #242c3bcc; color: #fff; font-size: 10px; line-height: 1.4; }
+.hint { position: absolute; right: 6px; bottom: 6px; padding: 4px 7px; border-radius: 4px; background: #242c3bcc; color: #fff; font-size: 11px; line-height: 1.4; }
 .modal { width: min(94vw, 920px); max-width: 94vw; max-height: 94dvh; margin: auto; padding: 0; border: 1px solid #d6d2c6; border-radius: 12px; background: #f7f5ee; color: #303a4b; box-shadow: 0 20px 80px #0005; }
 .modal::backdrop { background: #1e242bd9; }
 .content { padding: 14px; }

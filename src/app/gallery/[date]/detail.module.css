@@ -1,6 +1,20 @@
 .detail { display: contents; }
 .artColumn, .journalColumn { display: contents; }
 .main { padding: 8px 16px 20px; display: flex; flex-direction: column; gap: 18px; }
+/* 전날/다음날: an outlined pair with words, so it does not read as a second back arrow. */
+.dayNav { display: flex; flex-shrink: 0; border: 1px solid var(--line-2); border-radius: 20px; background: var(--surface); overflow: hidden; }
+.dayBtn { height: 40px; padding: 0 9px; border: 0; background: transparent; color: var(--ink); display: flex; align-items: center; gap: 1px; font: inherit; font-size: 12px; font-weight: 500; white-space: nowrap; cursor: pointer; }
+.dayBtn + .dayBtn { border-left: 1px solid var(--line-2); }
+.dayBtn svg { width: 14px; height: 14px; flex-shrink: 0; }
+.dayBtn:disabled { color: #C9C2B5; cursor: default; }
+.dayBtn:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+/* In a header under 380px (small phones, the PC phone frame) the words would push the date title to two
+   lines; the outlined pair still keeps it apart from back. */
+@container (max-width: 379px) {
+  .dayBtn { width: 40px; padding: 0; justify-content: center; }
+  .dayBtn svg { width: 16px; height: 16px; }
+  .dayLabel { display: none; }
+}
 .figure { margin: 0; display: flex; flex-direction: column; gap: 8px; }
 .frame { border-radius: 16px; overflow: hidden; display: block; box-shadow: 0 6px 20px rgba(35, 33, 29, 0.10); }
 .figure figcaption { display: flex; gap: 6px; align-items: center; font-size: 12px; color: var(--muted); }
@@ -50,14 +64,14 @@
 
 .cartoonLink { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 15px 16px; border: 1px solid #D7D0C0; border-top: 3px double #746C5A; border-radius: 3px; background: #F5F0E4; color: #413B2F; text-decoration: none; }
 .cartoonLink > span { display: flex; flex-direction: column; gap: 5px; }
-.cartoonLink small { font-size: 10px; color: #994B37; }
+.cartoonLink small { font-size: 11px; color: #994B37; }
 .cartoonLink strong { font-size: 13px; }
 .cartoonLink > svg { flex-shrink: 0; }
 .connectionLink { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 15px 16px; border: 1px solid #ced5e5; border-radius: 10px; background: #f0f3fa; color: #3c4c70; text-align: left; cursor: pointer; }
 .connectionLink > span { display: flex; min-width: 0; flex-direction: column; gap: 5px; }
-.connectionLink small { color: #7180a2; font-size: 10px; }
+.connectionLink small { color: #616D8B; font-size: 11px; }
 .connectionLink strong { font-size: 13px; }
-.connectionLink > span > span { color: #7b859b; font-size: 10px; line-height: 1.7; }
+.connectionLink > span > span { color: #656E80; font-size: 11px; line-height: 1.7; }
 .connectionLink > svg { flex-shrink: 0; }
 .connectionLink:disabled { opacity: .6; cursor: default; }
 .connectionLink:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }

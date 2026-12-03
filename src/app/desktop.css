@@ -46,7 +46,7 @@
   .desktop-account strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; }
   .desktop-account small { font-size: 11px; color: var(--muted); }
   .desktop-help { display: flex; flex-wrap: wrap; gap: 10px; padding-top: 16px; border-top: 1px solid var(--line); }
-  .desktop-help a, .desktop-sidebar-bottom > p { color: var(--muted); font-size: 10px; line-height: 1.6; }
+  .desktop-help a, .desktop-sidebar-bottom > p { color: var(--muted); font-size: 11px; line-height: 1.6; }
   [data-layout="desktop"] .view-content { display: flex; grid-column: 2; grid-row: 2; min-width: 0; min-height: 0; padding: 0 32px 24px; }
   [data-layout="desktop"] .app {
     width: 100%; max-width: 1320px; min-width: 0; height: 100%; max-height: none; aspect-ratio: auto;

@@ -138,7 +138,7 @@ describe("past-date cartoon screen", () => {
     expect(html).toContain(title);
     expect(html).toContain(explanation);
     expect(html.indexOf(title)).toBeGreaterThan(html.indexOf("확인된 당일 뉴스"));
-    expect(html.indexOf(title)).toBeLessThan(html.indexOf("두 장면 비교"));
+    expect(html.indexOf(title)).toBeLessThan(html.indexOf("나란히"));
     if (selectionMethod === "verified_news") {
       expect(html).toContain("이날의 주요 뉴스");
       expect(html).not.toContain("이날의 대표 뉴스");
@@ -157,6 +157,12 @@ describe("past-date cartoon screen", () => {
     const html = render();
     expect(html).not.toContain("다른 기사로 대신 채우지 않았어요");
     expect(html).toContain("다시 불러와 재선정 가능 여부를 확인해 주세요");
+  });
+
+  test("view modes name what grows, matching 하루연결, instead of repeating the page title", () => {
+    setPayload(payload({ canRequest: false, cartoon: { date, status: "ready", headline: "보기 방식 확인", sources: [] } }));
+    const group = render().match(/<div[^>]*aria-label="그림 보기 방식"[^>]*>([\s\S]*?)<\/div>/)?.[1] ?? "";
+    expect([...group.matchAll(/<button[^>]*>([^<]*)<\/button>/g)].map(m => m[1])).toEqual(["나란히", "만평 크게", "내 하루 크게"]);
   });
 
   test("a completed edition puts its original source before the expandable stored pictures", () => {
