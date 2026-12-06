@@ -45,7 +45,7 @@ describe("weather on journal entries", () => {
   const today = "2026-11-25";
   const retry = "날씨 다시 확인";
   const retryEntryWeather = vi.fn();
-  function show(page: "today" | "gallery", day: string, weather: { weather: string; tempC: number } | null, progress?: Record<string, string>) {
+  function show(page: "today" | "gallery", day: string, weather: { weather: string; tempC?: number | string | null } | null, progress?: Record<string, string>) {
     mocks.params.mockReturnValue({ date: day });
     mocks.store.mockReturnValue({
       ...state({ drafts: { [day]: [{ ...entry, weather }] }, capabilities: { weather: true } }),
@@ -85,6 +85,18 @@ describe("weather on journal entries", () => {
     expect(historical).toContain("눈");
     expect(historical).toContain("-3°C");
     expect(historical).not.toContain(retry);
+  });
+
+  test.each(["today", "gallery"] as const)("%s offers a retry for missing temperatures and displays a genuine zero", page => {
+    for (const tempC of [null, undefined, " \t "]) {
+      const missing = show(page, today, { weather: "clear", tempC });
+      expect(missing).toContain("저장된 날씨가 없어요.");
+      expect(missing).toContain(retry);
+      expect(missing).not.toContain("°C");
+    }
+    const freezing = show(page, today, { weather: "clear", tempC: 0 });
+    expect(freezing).toContain("0°C");
+    expect(freezing).not.toContain(retry);
   });
 });
 

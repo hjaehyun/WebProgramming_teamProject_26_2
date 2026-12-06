@@ -7,7 +7,7 @@ import { z } from "zod";
 
 export type WeatherCode = "clear" | "cloudy" | "overcast" | "rain" | "rain_snow" | "snow" | "shower";
 export type EntryWeather = { weather: WeatherCode; tempC: number };
-type Item = { category: string; fcstDate: string; fcstTime: string; fcstValue: string };
+type Item = { category: string; fcstDate: string; fcstTime: string; fcstValue: unknown };
 
 const ENDPOINT = "https://apis.data.go.kr/1360000/VilageFcstInfoService_2.0/getUltraSrtFcst";
 const TIMEOUT_MS = 8000;
@@ -52,14 +52,38 @@ export function baseTime(now: Date) {
 const PRECIPITATION: Record<string, WeatherCode> = { "1": "rain", "2": "rain_snow", "3": "snow", "4": "shower", "5": "rain", "6": "rain_snow", "7": "snow" };
 const SKY: Record<string, WeatherCode> = { "1": "clear", "3": "cloudy", "4": "overcast" };
 
-/** Uses the nearest forecast hour. Precipitation type wins over sky cover. */
-export function toWeather(items: Item[]): EntryWeather | null {
-  const nearest = (category: string) => items.filter(i => i.category === category)
-    .sort((a, b) => (a.fcstDate + a.fcstTime).localeCompare(b.fcstDate + b.fcstTime))[0]?.fcstValue;
-  const temp = nearest("T1H"), tempC = Number(temp);
-  const weather = PRECIPITATION[nearest("PTY") ?? ""] ?? SKY[nearest("SKY") ?? ""];
-  if (temp === undefined || temp === "" || !Number.isFinite(tempC) || tempC < -60 || tempC > 60 || !weather) return null;
-  return { weather, tempC: Math.round(tempC * 10) / 10 };
+function temperature(value: unknown): number | undefined {
+  const tempC = typeof value === "string" && /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(value.trim()) ? Number(value) : value;
+  if (typeof tempC !== "number") return;
+  if (Number.isFinite(tempC) && tempC >= -60 && tempC <= 60) return Math.round(tempC * 10) / 10;
+}
+
+/** Use the earliest slot with both a temperature and a condition. Within it, precipitation wins. */
+export function toWeather(items: readonly Item[]): EntryWeather | null {
+  type Slot = { tempC?: number; precipitation?: WeatherCode; sky?: WeatherCode };
+  const slots = new Map<string, Slot>();
+  for (const item of items) {
+    if (!item || typeof item.fcstDate !== "string" || typeof item.fcstTime !== "string") continue;
+    if (!/^\d{8}$/.test(item.fcstDate) || !/^(?:[01]\d|2[0-3])[0-5]\d$/.test(item.fcstTime)) continue;
+    const { category, fcstValue } = item;
+    if (category !== "T1H" && category !== "PTY" && category !== "SKY") continue;
+    const key = item.fcstDate + item.fcstTime;
+    const slot = slots.get(key) ?? {};
+    if (category === "T1H") {
+      slot.tempC ??= temperature(fcstValue);
+    } else {
+      const code = typeof fcstValue === "number" || typeof fcstValue === "string" ? String(fcstValue).trim() : "";
+      if (category === "PTY" && Object.hasOwn(PRECIPITATION, code)) slot.precipitation ??= PRECIPITATION[code];
+      if (category === "SKY" && Object.hasOwn(SKY, code)) slot.sky ??= SKY[code];
+    }
+    slots.set(key, slot);
+  }
+  for (const key of [...slots.keys()].sort()) {
+    const { tempC, precipitation, sky } = slots.get(key)!;
+    const weather = precipitation ?? sky;
+    if (tempC !== undefined && weather) return { weather, tempC };
+  }
+  return null;
 }
 
 // One KMA call per grid cell and forecast issue, shared by everyone writing nearby.
@@ -91,7 +115,7 @@ export async function lookupWeatherOrThrow(coords: { lat: number; lon: number },
 async function request(key: string, base: { base_date: string; base_time: string }, nx: number, ny: number) {
   // data.go.kr issues the same key in an already URL-encoded form too; don't encode that one twice.
   const serviceKey = key.includes("%") ? key : encodeURIComponent(key);
-  const query = new URLSearchParams({ pageNo: "1", numOfRows: "60", dataType: "JSON", ...base, nx: String(nx), ny: String(ny) });
+  const query = new URLSearchParams({ pageNo: "1", numOfRows: "100", dataType: "JSON", ...base, nx: String(nx), ny: String(ny) });
   const response = await fetch(`${ENDPOINT}?serviceKey=${serviceKey}&${query}`, { cache: "no-store", signal: AbortSignal.timeout(TIMEOUT_MS) });
   const data = response.ok ? await response.json() : null;
   const code = data?.response?.header?.resultCode;
