@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
-import { baseTime, lookupWeather, readCoords, toGrid, toWeather, weatherEnabled } from "../src/server/weather";
+import { baseTime, lookupWeather, lookupWeatherOrThrow, readCoords, toGrid, toWeather, weatherEnabled } from "../src/server/weather";
 
 const fetchMock = vi.fn<typeof fetch>();
-const item = (category: string, fcstTime: string, fcstValue: string, fcstDate = "20261112") => ({ category, fcstDate, fcstTime, fcstValue });
+const item = (category: string, fcstTime: string, fcstValue: string | number | null, fcstDate = "20261112") => ({ category, fcstDate, fcstTime, fcstValue });
 const kma = (items: unknown[], resultCode = "00") => Response.json({ response: { header: { resultCode }, body: { items: { item: items } } } });
 const seoul = { lat: 37.57, lon: 126.98 };
 
@@ -51,6 +51,44 @@ describe("weather lookup", () => {
     expect(toWeather([item("T1H", "1500", "10"), item("SKY", "1500", "9")])).toBeNull();
   });
 
+  test.each([null, "", " \t ", "not a temperature"])("rejects missing or invalid T1H %j", value => {
+    expect(toWeather([item("T1H", "1500", value), item("SKY", "1500", "1")])).toBeNull();
+  });
+
+  test.each([0, "0"])("preserves a genuine zero temperature %j", value => {
+    expect(toWeather([item("T1H", "1500", value), item("SKY", "1500", "1")])).toEqual({ weather: "clear", tempC: 0 });
+  });
+
+  test("keeps precipitation, sky and temperature within the same forecast hour", () => {
+    const sky = item("SKY", "1500", "1"), temp = item("T1H", "1500", "9");
+    expect(toWeather([temp, item("SKY", "1600", "1")])).toBeNull();
+    expect(toWeather([temp, item("PTY", "1500", "1", "20261113")])).toBeNull();
+    expect(toWeather([item("PTY", "1600", "1"), temp, sky])).toEqual({ weather: "clear", tempC: 9 });
+  });
+
+  test("uses the earliest usable slot across midnight regardless of row order", () => {
+    const tomorrow = "20261113";
+    const forecasts = [
+      item("T1H", "0100", "12", tomorrow), item("SKY", "0100", "1", tomorrow),
+      item("PTY", "2300", "1"), item("T1H", "2300", "-999"),
+      item("SKY", "0000", "1", tomorrow), item("T1H", "0000", "-2", tomorrow),
+      item("PTY", "0000", "3", tomorrow),
+    ];
+    for (const rows of [forecasts, [...forecasts].reverse()]) {
+      expect(toWeather(rows)).toEqual({ weather: "snow", tempC: -2 });
+    }
+  });
+
+  test("reports forecast_missing for incomplete slots and retries the same issue and cell", async () => {
+    const now = new Date("2026-11-12T06:50:00Z");
+    const temp = item("T1H", "1600", "8");
+    fetchMock.mockResolvedValueOnce(kma([temp, item("SKY", "1700", "1")]));
+    await expect(lookupWeatherOrThrow(seoul, now)).rejects.toMatchObject({ code: "forecast_missing" });
+    fetchMock.mockResolvedValueOnce(kma([temp, item("SKY", "1600", "3")]));
+    await expect(lookupWeatherOrThrow(seoul, now)).resolves.toEqual({ weather: "cloudy", tempC: 8 });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
   test("sends only the grid cell, and shares one call per cell and forecast", async () => {
     fetchMock.mockImplementation(async () => kma([item("T1H", "1500", "18"), item("SKY", "1500", "1"), item("PTY", "1500", "0")]));
     const now = new Date("2026-11-12T05:50:00Z");
@@ -59,7 +97,7 @@ describe("weather lookup", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const url = new URL(String(fetchMock.mock.calls[0][0]));
     expect(url.origin + url.pathname).toBe("https://apis.data.go.kr/1360000/VilageFcstInfoService_2.0/getUltraSrtFcst");
-    expect(Object.fromEntries(url.searchParams)).toEqual({ serviceKey: "plain+key/with=chars", pageNo: "1", numOfRows: "60", dataType: "JSON", base_date: "20261112", base_time: "1430", nx: "60", ny: "127" });
+    expect(Object.fromEntries(url.searchParams)).toEqual({ serviceKey: "plain+key/with=chars", pageNo: "1", numOfRows: "100", dataType: "JSON", base_date: "20261112", base_time: "1430", nx: "60", ny: "127" });
     expect(String(fetchMock.mock.calls[0][0])).not.toMatch(/37\.5|126\.9/);
   });
 

@@ -11,7 +11,7 @@ const pending = {
 
 export default function EntryWeather({ entry, date, isToday }) {
   const { db, entryWeatherStates, retryEntryWeather } = useStore();
-  if (entry.weather) {
+  if (Number.isFinite(entry.weather?.tempC)) {
     return <div className={styles.weather} role="status" aria-label="작성 시각의 기상청 날씨">
       <Weather weather={entry.weather} at={entry.at} />
     </div>;
