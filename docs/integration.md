@@ -6,7 +6,7 @@
 
 ## 담당 범위와 구조
 
-프론트 담당 조원의 화면을 기준으로, 사용자 담당인 DB·인증·GPT 그림 생성·자동 처리를 통합했습니다. 날씨·음악 등 추가 외부 API는 나머지 조원의 담당 범위로 남깁니다. 임의의 추천 곡이나 날씨를 실제 API 결과처럼 반환하지 않습니다.
+프론트 담당 조원의 화면을 기준으로, 사용자 담당인 DB·인증·GPT 그림 생성·자동 처리를 통합했습니다. 초기 통합 이후 추가한 기상청 연동은 아래 [기상청 날씨](#기상청-날씨) 절에 정리했습니다. 음악 등 추가 외부 API는 나머지 조원의 담당 범위로 남깁니다. 임의의 추천 곡이나 날씨를 실제 API 결과처럼 반환하지 않습니다.
 
 ```text
 화면 (page.jsx / components)
@@ -52,6 +52,7 @@ npm run dev
 | `OPENAI_API_KEY` | 서버 전용 GPT 호출 키 |
 | `OPENAI_TEXT_MODEL`, `OPENAI_IMAGE_MODEL` | 기존 프로젝트의 모델 설정 유지 |
 | `CRON_SECRET` | 작업 호출 인증용 서버 전용 공통 비밀값, 32자 이상 |
+| `KMA_SERVICE_KEY` | 서버 전용 기상청 단기예보 조회서비스 인증키. 운영 환경은 Vercel의 Production 환경변수에 등록합니다. |
 | `YOUTUBE_API_KEY` | 서버 전용 YouTube Data API v3 키. 비우면 노래 기능 꺼짐 |
 
 팀 코드 호환용 `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY` 및 관리자 키 별칭 `SUPABASE_SERVICE_ROLE_KEY`도 지원합니다. 둘을 함께 설정하면 `NEXT_PUBLIC_*` 및 `SUPABASE_SECRET_KEY`를 우선 사용합니다. OAuth 제공자 비밀값은 Supabase 제공자 설정에서 관리합니다.
@@ -181,9 +182,15 @@ JSON 변경 요청은 `Content-Type: application/json`과 동일 origin을 사�
 
 ## 다른 API 담당 조원에게 전달할 연결점
 
-`GET /api/me`의 `capabilities.music`은 아래 "노래" 절의 조건에서만 `true`이고, `capabilities.weather`는 서버에 `KMA_SERVICE_KEY`가 있을 때만 `true`입니다(2026-11-12 추가, 현재 운영에는 키·마이그레이션 미적용이라 `false`).
+`GET /api/me`의 `capabilities.music`은 아래 "노래" 절의 조건에서만 `true`입니다.
 
-날씨는 독립 라우트 없이 `POST /api/me/entries`에서 처리합니다. 기능이 켜져 있고 사용자가 위치를 허용하면 프론트가 소수점 2자리 `lat`, `lon`을 함께 보내고, 서버(`src/server/weather.ts`)가 기상청 초단기예보를 격자 번호로 조회해 `set_entry_weather` RPC로 조각글에 `weather_code`, `temp_c`를 한 번 기록합니다. 응답의 `Entry.weather`는 `{weather,tempC}` 또는 `null`입니다. 좌표는 저장·기록하지 않고, 조회 실패·한국 밖 좌표·위치 거부는 날씨 없이 저장합니다. 그림 생성 입력(`entry_snapshot`)에는 날씨를 넣지 않습니다. 화면은 오늘·그림 자세히 보기의 조각글 시각 아래에 아이콘과 기온을 표시합니다(`src/components/Weather.jsx`). **켜는 순서: `supabase/migrations/20261112003000_entry_weather.sql` 적용 → `KMA_SERVICE_KEY` 설정.** 키를 먼저 넣으면 없는 컬럼을 조회해 `/api/me`가 실패합니다.
+### 기상청 날씨
+
+서버에 `KMA_SERVICE_KEY`를 설정하면 로그인한 사용자의 `GET /api/me` 응답에서 `capabilities.weather`가 `true`가 됩니다.
+
+날씨는 독립 라우트 없이 `POST /api/me/entries`에서 처리합니다. 기능이 켜진 상태에서 사용자가 위치를 허용하고 한국 시간 기준 오늘 날짜로 새 조각글을 저장하면 프론트가 소수점 2자리 `lat`, `lon`을 함께 보내고, 서버(`src/server/weather.ts`)가 기상청 초단기예보를 격자 번호로 조회해 `set_entry_weather` RPC로 조각글에 `weather_code`, `temp_c`를 한 번 기록합니다. 응답의 `Entry.weather`는 `{weather,tempC}` 또는 `null`입니다. 좌표는 저장·기록하지 않고, 조회 실패·한국 밖 좌표·위치 거부는 날씨 없이 저장합니다. 그림 생성 입력(`entry_snapshot`)에는 날씨를 넣지 않습니다. 화면은 오늘·그림 자세히 보기의 조각글 시각 아래에 아이콘과 기온을 표시합니다(`src/components/Weather.jsx`). **켜는 순서: `supabase/migrations/20261112003000_entry_weather.sql` 적용 → `KMA_SERVICE_KEY` 설정.** 키를 먼저 넣으면 없는 컬럼을 조회해 `/api/me`가 실패합니다. Vercel에서는 환경변수를 등록한 뒤 새 배포에 적용합니다.
+
+2026년 12월 6일 운영 도메인에서 서울시청을 테스트 위치로 지정하고 조각글을 저장했습니다. ‘오늘의 조각’과 갤러리 상세의 ‘그날의 조각’ 모두 작성 시각 아래에 `☁️ 13°`를 표시했습니다. 새로고침 후에도 같은 값이 보였고, 저장된 값(`overcast`, 13°C)은 기상청 초단기예보와 일치했습니다. 기존 조각글에 날씨를 소급해서 붙이는 기능은 없습니다.
 
 ### 노래 (YouTube Data API v3, 2026-11-15 추가)
 
@@ -236,6 +243,6 @@ DB에서는 `scene=park`, 태그 5개, 요약·프롬프트·이미지 경로의
 - 저장 도중 마감, 생성 실패 및 시도 한도의 실제 운영 처리
 - 실제 프로세스 중단·업로드 이후 장애, 운영에서 마지막 시도 소진 처리
 - 실제 Storage 장애 후 탈퇴 재시도와 아주 늦은 작업의 업로드 경합
-- 새 SMTP의 비밀번호 복구, OAuth 제공자·운영 리디렉션, 날씨·음악 등 추가 API 통합
+- 새 SMTP의 비밀번호 복구, OAuth 제공자·운영 리디렉션, 음악 등 추가 API 통합
 
 `backend-handoff.md`, JavaScript 전환 안내, `social-login-setup.md`, 기존 개인정보 검토 문서 및 `specs/`의 옛 스키마·실험용 `webTest` 설명은 참고 자료입니다. 현재 계약은 이 문서·`src/lib/types.js`·실제 handler 및 추가 마이그레이션을 기준으로 맞춥니다. 원본 백엔드 폴더는 보존했고, 기존 운영 주소의 UI·worker는 이 통합본으로 교체했습니다.

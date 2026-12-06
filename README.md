@@ -29,7 +29,8 @@
 | 전시 선택·공개·큐레이터 | 운영 3장 GPT 해설·2장 공개 전시·순서·링크 복사·비공개 전환 후 기존 익명 링크 차단 확인 |
 | 예약 마감·중단 복구 | 과거 날짜 시험 자료의 자연 Cron 생성·활성 선점 보호·오래된 선점 복구 확인. 실제 프로세스 강제 종료 시험은 아님 |
 | 카카오·구글 로그인 | 화면·경로는 있으나 Supabase 제공자는 현재 비활성. 활성화·리디렉션·실제 로그인 확인 필요 |
-| 날씨·음악 | 다른 API 담당 조원의 후속 범위. 현재 기능 비활성화 |
+| 기상청 날씨 | 위치를 허용하고 오늘 날짜로 새 조각을 저장하면 ‘오늘의 조각’과 갤러리 상세에서 작성 시각 아래에 날씨 아이콘과 기온이 표시됩니다. [운영 확인 기록](docs/integration.md#기상청-날씨) |
+| 음악 | 다른 API 담당 조원의 후속 범위. 현재 기능 비활성화 |
 
 ## 실행
 
@@ -89,7 +90,7 @@ npm run build
 | `src/server/core/` | 기존 백엔드의 GPT 호출·작업 처리·Supabase 연결 |
 | `supabase/migrations/`, `tests/` | DB 확장과 자동 검증 |
 
-세부 API·DB 대응·후속 작업은 **[docs/integration.md](docs/integration.md)**와 **[src/lib/types.js](src/lib/types.js)**를 기준으로 확인합니다. 날씨는 별도 API 없이 `capabilities.weather=false`로 위치 수집·호출을 끄고, 음악의 두 POST 경로는 `501`을 반환합니다.
+세부 API·DB 대응·후속 작업은 **[docs/integration.md](docs/integration.md)**와 **[src/lib/types.js](src/lib/types.js)**를 기준으로 확인합니다. 음악의 두 POST 경로는 `501`을 반환합니다.
 
 `docs/backend-handoff.md`, `docs/2026-11-11-javascript-conversion.md`, `docs/social-login-setup.md`, 기존 개인정보 검토 기록과 `specs/`는 프론트 인수 및 실험 당시의 참고 자료입니다. 그 안의 `webTest`, `../haru-jogak`, 옛 API·스키마·3000번 포트 설명을 현재 구현으로 해석하지 마세요. 프론트 인수 당시 README는 Git의 `6155d3a:README.md`에서 확인할 수 있습니다.
 
