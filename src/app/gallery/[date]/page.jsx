@@ -6,7 +6,7 @@ import { useRef, useState } from "react";
 import Framed from "@/components/Framed";
 import Picture from "@/components/Picture";
 import SongCard from "@/components/SongCard";
-import Weather from "@/components/Weather";
+import EntryWeather from "@/components/EntryWeather";
 import { IconBack, IconNext, Screen, TopBar } from "@/components/ui";
 import { clock, dateKeyOf, longDate } from "@/lib/date";
 import { generateArtwork } from "@/lib/ai";
@@ -293,7 +293,6 @@ function Detail({ date, today }) {
                 <div className={s.entry}>
                   <span>
                     {later ? <>{Number(m)}/{Number(d)}<br />더함</> : <>{t.am ? "오전" : "오후"} {t.label}</>}
-                    <Weather weather={e.weather} at={e.at} />
                   </span>
                   <button
                     className={`hand ${s.text} ${open || editingId === e.id ? s.sel : ""}`}
@@ -304,6 +303,7 @@ function Detail({ date, today }) {
                     {e.text}
                   </button>
                 </div>
+                <EntryWeather entry={e} date={date} isToday={date === today} />
                 {open && (
                   <div className={s.acts}>
                     <button className={s.act} onClick={() => startEdit(e)}>

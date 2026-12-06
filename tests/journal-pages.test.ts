@@ -7,12 +7,14 @@ vi.mock("../src/lib/store", () => ({ useStore: mocks.store, byTime: (a: { at: st
 vi.mock("next/navigation", () => ({ useParams: mocks.params, useSearchParams: mocks.search, useRouter: () => ({ replace: mocks.replace, push: mocks.push }), usePathname: () => "/gallery" }));
 vi.mock("next/link", () => ({ default: ({ children, href, ...props }: React.PropsWithChildren<{ href: string }>) => createElement("a", { ...props, href }, children) }));
 let GalleryPage: typeof import("../src/app/gallery/page").default;
+let TodayPage: typeof import("../src/app/today/page").default;
 let DetailPage: typeof import("../src/app/gallery/[date]/page").default;
 beforeAll(async () => {
   // Shared navigation icons contain JSX at module scope; initialize the classic
   // JSX runtime before loading the real pages in this Node test environment.
   vi.stubGlobal("React", React);
   GalleryPage = (await import("../src/app/gallery/page")).default;
+  TodayPage = (await import("../src/app/today/page")).default;
   DetailPage = (await import("../src/app/gallery/[date]/page")).default;
 });
 
@@ -30,6 +32,7 @@ beforeEach(() => {
   clicks.clear();
   vi.stubGlobal("React", { ...React, createElement: (type: React.ElementType, props: Record<string, unknown> | null, ...children: React.ReactNode[]) => {
     if (typeof props?.["aria-label"] === "string" && typeof props.onClick === "function") clicks.set(props["aria-label"], props.onClick as () => Promise<void>);
+    if (type === "button" && children.includes("날씨 다시 확인") && typeof props?.onClick === "function") clicks.set("날씨 다시 확인", props.onClick as () => Promise<void>);
     return createElement(type, props, ...children);
   } });
   mocks.params.mockReturnValue({ date });
@@ -37,6 +40,53 @@ beforeEach(() => {
   mocks.store.mockReturnValue(state());
 });
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.clearAllMocks(); });
+
+describe("weather on journal entries", () => {
+  const today = "2026-11-25";
+  const retry = "날씨 다시 확인";
+  const retryEntryWeather = vi.fn();
+  function show(page: "today" | "gallery", day: string, weather: { weather: string; tempC: number } | null, progress?: Record<string, string>) {
+    mocks.params.mockReturnValue({ date: day });
+    mocks.store.mockReturnValue({
+      ...state({ drafts: { [day]: [{ ...entry, weather }] }, capabilities: { weather: true } }),
+      entryWeatherStates: progress ? { [entry.id]: progress } : {},
+      retryEntryWeather,
+    });
+    return renderToStaticMarkup(createElement(page === "today" ? TodayPage : DetailPage));
+  }
+
+  test.each(["today", "gallery"] as const)("%s keeps the entry visible while waiting and offers a retry for that entry after failure", async page => {
+    const locating = show(page, today, null, { status: "locating" });
+    expect(locating).toContain(entry.text);
+    expect(locating).toContain("위치를 확인하는 중");
+    expect(locating).not.toContain(retry);
+    const loading = show(page, today, null, { status: "loading" });
+    expect(loading).toContain("기상청 예보를 불러오는 중");
+    expect(loading).not.toContain(retry);
+    const message = "위치 권한을 허용해 주세요.";
+    const failed = show(page, today, null, { status: "error", message });
+    expect(failed).toContain(message);
+    expect(failed).toContain(retry);
+    await clicks.get(retry)!();
+    expect(retryEntryWeather).toHaveBeenCalledWith(today, entry.id);
+  });
+
+  test.each(["today", "gallery"] as const)("%s offers recovery for a saved entry missing today's weather and shows the stored reading after reload", page => {
+    expect(show(page, today, null)).toContain(retry);
+    const reloaded = show(page, today, { weather: "overcast", tempC: 13 });
+    expect(reloaded).toContain("흐림");
+    expect(reloaded).toContain("13°C");
+    expect(reloaded).not.toContain(retry);
+  });
+
+  test("past entries retain their historical weather and do not offer to attach the current location", () => {
+    expect(show("gallery", date, null)).not.toContain(retry);
+    const historical = show("gallery", date, { weather: "snow", tempC: -3 });
+    expect(historical).toContain("눈");
+    expect(historical).toContain("-3°C");
+    expect(historical).not.toContain(retry);
+  });
+});
 
 describe("journal date pages without an artwork", () => {
   function writingStore() {

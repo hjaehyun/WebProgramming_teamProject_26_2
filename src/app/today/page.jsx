@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import Picture from "@/components/Picture";
-import Weather from "@/components/Weather";
+import EntryWeather from "@/components/EntryWeather";
 import { BottomNav, ProfileButton, Screen } from "@/components/ui";
 import { generateArtwork } from "@/lib/ai";
 import { clock, longDate, monthDay, todayKey, weekdayName } from "@/lib/date";
@@ -189,7 +189,6 @@ function Today() {
                 <div className={s.line}>
                   <span className={s.time}>
                     {t.am ? "오전" : "오후"} {t.label}
-                    <Weather weather={e.weather} at={e.at} />
                   </span>
                   <button
                     className={`hand ${s.bubble} ${open || editing ? s.sel : ""}`}
@@ -199,6 +198,7 @@ function Today() {
                     {e.text}
                   </button>
                 </div>
+                <EntryWeather entry={e} date={date} isToday />
                 {open && (
                   <div className={s.acts}>
                     <button className={s.act} onClick={() => edit(e.id, e.text)}>

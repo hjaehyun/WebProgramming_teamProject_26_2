@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 const mocks = vi.hoisted(() => ({ userClient: vi.fn(), adminClient: vi.fn(), statelessClient: vi.fn(), configured: vi.fn() }));
 vi.mock("server-only", () => ({}));
 vi.mock("../src/server/core/supabase/server", () => mocks);
-import { entryPost } from "../src/server/entry-handlers";
+import { entryPost, entryWeatherPost } from "../src/server/entry-handlers";
 import { entryColumns, entryView } from "../src/server/data";
 
 const alice = "00000000-0000-4000-8000-000000000001", entryId = "00000000-0000-4000-8000-000000000005";
@@ -87,5 +87,73 @@ describe("fragment weather through the entry API", () => {
     vi.stubEnv("KMA_SERVICE_KEY", "");
     expect(entryColumns()).toBe("id,content,created_at,entry_date");
     expect(entryView({ id: "a", created_at: "t", content: "c" })).toEqual({ id: "a", at: "t", text: "c", weather: null });
+  });
+});
+
+describe("weather lookup after the fragment has been saved", () => {
+  const coords = { lat: 36.2, lon: 127.1 };
+  const retry = (position: unknown = coords) => entryWeatherPost(new Request(origin + "/api/me/entries/" + entryId + "/weather", {
+    method: "POST", headers: { Origin: origin }, body: JSON.stringify(position),
+  }), entryId);
+  let owner: string;
+  let storedCode: string | null;
+  const write = vi.fn(async (_name: string, args: Record<string, unknown>) => {
+    saved.weather_code = storedCode ?? args.p_code;
+    saved.temp_c = storedCode ? 1 : args.p_temp;
+    return { error: null };
+  });
+
+  beforeEach(() => {
+    owner = alice;
+    storedCode = null;
+    saved.entry_date = date;
+    mocks.userClient.mockResolvedValue({
+      auth: { getUser: async () => ({ data: { user: { id: alice } }, error: null }) },
+      from: (table: string) => {
+        const filters: Record<string, unknown> = {};
+        const query = {
+          select: () => query,
+          eq: (key: string, value: unknown) => { filters[key] = value; return query; },
+          single: async () => ({ data: { id: alice }, error: null }),
+          maybeSingle: async () => ({ data: table === "entries" && filters.id === entryId && filters.user_id === owner ? { ...saved } : null, error: null }),
+        };
+        return query;
+      },
+      rpc: write,
+    });
+  });
+
+  test("looks up the original forecast issue, writes only weather and returns the saved result on reload or repeat", async () => {
+    fetchMock.mockResolvedValueOnce(forecast("12.5", "3", "0"));
+    expect(await (await retry()).json()).toEqual({ entry: { id: entryId, weather: { weather: "cloudy", tempC: 12.5 } } });
+    expect(new URL(String(fetchMock.mock.calls[0][0])).searchParams.get("base_time")).toBe("0930");
+    expect(write.mock.calls).toEqual([["set_entry_weather", { p_id: entryId, p_code: "cloudy", p_temp: 12.5 }]]);
+    expect(await (await retry({})).json()).toMatchObject({ entry: { weather: { tempC: 12.5 } } });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(write).toHaveBeenCalledTimes(1);
+  });
+
+  test("other owners, past dates and unsupported locations never trigger a forecast", async () => {
+    owner = "other";
+    expect((await retry()).status).toBe(404);
+    owner = alice;
+    saved.entry_date = "2026-11-11";
+    expect((await retry()).status).toBe(409);
+    saved.entry_date = date;
+    expect(await (await retry({ lat: 50, lon: 4 })).json()).toMatchObject({ code: "unsupported_location" });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  test("a timed-out provider call gives a reason, and retry reports the persisted winner of concurrent writes", async () => {
+    const otherCell = { lat: 35.11, lon: 128.01 };
+    fetchMock.mockRejectedValueOnce(new DOMException("deadline", "TimeoutError"));
+    const failed = await retry(otherCell);
+    expect(failed.status).toBe(504);
+    expect(await failed.json()).toMatchObject({ code: "provider_timeout", error: expect.stringContaining("응답이 늦어") });
+    expect(write).not.toHaveBeenCalled();
+    fetchMock.mockResolvedValueOnce(forecast("13", "3", "0"));
+    storedCode = "snow"; // Another tab completed the write before this RPC.
+    expect(await (await retry(otherCell)).json()).toMatchObject({ entry: { weather: { weather: "snow", tempC: 1 } } });
   });
 });

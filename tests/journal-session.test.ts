@@ -21,6 +21,7 @@ vi.mock("react", async original => ({
   useEffect: () => {},
 }));
 import { StoreProvider } from "../src/lib/store";
+import { todayKey } from "../src/lib/date";
 
 const date = "2026-11-24";
 const fetchMock = vi.fn<typeof fetch>();
@@ -35,6 +36,79 @@ function renderStore() {
 beforeEach(() => {
   hooks.cells = []; hooks.cursor = 0; fetchMock.mockReset();
   vi.stubGlobal("React", React); vi.stubGlobal("fetch", fetchMock);
+});
+
+describe("entry weather after a successful save", () => {
+  const weather = { weather: "rain", tempC: 9 };
+  const coords = { latitude: 37.56654, longitude: 126.97796 };
+  const getPosition = vi.fn();
+  let owner: string;
+  beforeEach(() => {
+    vi.useFakeTimers();
+    owner = "account-a";
+    getPosition.mockReset();
+    vi.stubGlobal("navigator", { geolocation: { getCurrentPosition: getPosition } });
+    fetchMock.mockImplementation(async (url, options) => {
+      const path = String(url);
+      if (path === "/api/me") return response({ ...dashboard(owner), capabilities: { weather: true } });
+      if (path === "/api/me/entries") return response({ entry: JSON.parse(String(options?.body)).entry });
+      if (path.endsWith("/weather")) return response({ entry: { id: path.split("/").at(-2), weather } });
+      return response({ ok: true });
+    });
+  });
+  afterEach(() => vi.useRealTimers());
+
+  test("a slow location does not delay saving or editing and a duplicate retry shares the lookup", async () => {
+    const today = todayKey();
+    getPosition.mockImplementation((success) => setTimeout(() => success({ coords }), 8_000));
+    await renderStore().refresh();
+    const entry = renderStore().addEntry(today, "원래 조각");
+    await renderStore().flushEntries();
+    expect(renderStore().entryWeatherStates[entry.id].status).toBe("locating");
+    await renderStore().retryEntryWeather(today, entry.id);
+    expect(getPosition).toHaveBeenCalledTimes(1);
+    const save = fetchMock.mock.calls.find(([url]) => url === "/api/me/entries");
+    expect(JSON.parse(String(save?.[1]?.body))).toEqual({ date: today, entry });
+    await renderStore().editEntry(today, entry.id, "수정한 조각");
+    await vi.advanceTimersByTimeAsync(8_000);
+    const weatherPost = fetchMock.mock.calls.find(([url]) => String(url).endsWith("/weather"));
+    expect(JSON.parse(String(weatherPost?.[1]?.body))).toEqual({ lat: 37.57, lon: 126.98 });
+    expect(renderStore().db.drafts[today][0]).toMatchObject({ id: entry.id, text: "수정한 조각", weather });
+    expect(renderStore().entryWeatherStates).toEqual({});
+  });
+
+  test("permission denial gives a reason and the next attempt can update the same saved entry", async () => {
+    const today = todayKey();
+    getPosition.mockImplementationOnce((_success, failure) => failure({ code: 1 }));
+    getPosition.mockImplementationOnce(success => success({ coords }));
+    await renderStore().refresh();
+    const entry = renderStore().addEntry(today, "조각");
+    await renderStore().flushEntries();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(renderStore().entryWeatherStates[entry.id]).toMatchObject({ status: "error", code: "permission_denied" });
+    await renderStore().retryEntryWeather(today, entry.id);
+    expect(renderStore().db.drafts[today][0]).toMatchObject({ id: entry.id, weather });
+    expect(fetchMock.mock.calls.filter(([url]) => url === "/api/me/entries")).toHaveLength(1);
+  });
+
+  test("a stalled location becomes retryable and a late location cannot cross an account change", async () => {
+    const today = todayKey();
+    getPosition.mockImplementationOnce(() => {});
+    getPosition.mockImplementationOnce(success => setTimeout(() => success({ coords }), 8_000));
+    await renderStore().refresh();
+    const entry = renderStore().addEntry(today, "첫 계정의 조각");
+    await renderStore().flushEntries();
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(renderStore().entryWeatherStates[entry.id].code).toBe("location_timeout");
+    const retry = renderStore().retryEntryWeather(today, entry.id);
+    owner = "account-b";
+    await renderStore().refresh();
+    await vi.advanceTimersByTimeAsync(8_000);
+    await retry;
+    expect(renderStore().entryWeatherStates).toEqual({});
+    expect(renderStore().db.drafts).toEqual({});
+    expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith("/weather"))).toBe(false);
+  });
 });
 afterEach(() => vi.unstubAllGlobals());
 

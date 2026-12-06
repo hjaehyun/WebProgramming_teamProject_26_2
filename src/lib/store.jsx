@@ -10,12 +10,12 @@ import { todayKey } from "./date";
 
 const Ctx = createContext(null);
 class ApiError extends Error {
-  constructor(status, message) { super(message); this.status = status; }
+  constructor(status, message, code) { super(message); this.status = status; this.code = code; }
 }
 async function api(method, url, body) {
   const res = await fetch(url, { method, cache: "no-store", headers: body === undefined ? undefined : { "Content-Type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
   const data = await res.json().catch(() => null);
-  if (!res.ok) throw new ApiError(res.status, data?.error ?? "요청을 완료하지 못했어요.");
+  if (!res.ok) throw new ApiError(res.status, data?.error ?? "요청을 완료하지 못했어요.", data?.code);
   return data;
 }
 // A day's fragments live in drafts until the day has a picture, then in that picture's entries.
@@ -36,6 +36,8 @@ export function StoreProvider({ children }) {
   // Unsubmitted historical-day text lives only in this login session. Route
   // changes (including browser Back) may unmount its page without losing it.
   const [journalComposers, setJournalComposers] = useState({});
+  const [entryWeatherStates, setEntryWeatherStates] = useState({});
+  const weatherRequests = useRef(new Map());
   const sessionVersion = useRef(0);
   const sessionAccountId = useRef(null);
   const snapshotSync = useRef(createSnapshotSync());
@@ -48,6 +50,8 @@ export function StoreProvider({ children }) {
     sessionVersion.current++;
     sessionAccountId.current = null;
     setJournalComposers({});
+    setEntryWeatherStates({});
+    weatherRequests.current = new Map();
     snapshotSync.current = createSnapshotSync();
     pendingEntries.current = createMutationQueue();
     songRequests.current = new Map();
@@ -147,6 +151,46 @@ export function StoreProvider({ children }) {
     const version = sessionVersion.current;
     const updateThisSession = fn => { if (version === sessionVersion.current) update(fn); };
     const requireThisSession = () => { if (version !== sessionVersion.current) throw new Error("로그인 상태가 바뀌었어요. 다시 확인해 주세요."); };
+    const setWeatherState = (id, state) => {
+      if (version !== sessionVersion.current) return;
+      setEntryWeatherStates(previous => {
+        const next = { ...previous };
+        if (state) next[id] = state;
+        else delete next[id];
+        return next;
+      });
+    };
+    const retryEntryWeather = async (date, id) => {
+      if (version !== sessionVersion.current || date !== todayKey() || !cur.capabilities?.weather || weatherRequests.current.has(id)) return;
+      const token = {};
+      weatherRequests.current.set(id, token);
+      const active = () => version === sessionVersion.current && weatherRequests.current.get(id) === token;
+      try {
+        setWeatherState(id, { status: "locating" });
+        const coords = await getCoarseCoords();
+        if (!active()) return;
+        setWeatherState(id, { status: "loading" });
+        await trackWrite(async () => {
+          const { entry } = await api("POST", `/api/me/entries/${encodeURIComponent(id)}/weather`, coords);
+          if (!active()) return;
+          if (entry?.id !== id || !entry.weather) throw new Error("날씨 저장 결과를 확인하지 못했어요.");
+          updateThisSession(d => {
+            const artwork = d.artworks[date];
+            const entries = artwork?.entries ?? d.drafts[date];
+            if (!entries?.some(e => e.id === id)) return d;
+            const next = entries.map(e => e.id === id ? { ...e, weather: entry.weather } : e);
+            return artwork
+              ? { ...d, artworks: { ...d.artworks, [date]: { ...artwork, entries: next } } }
+              : { ...d, drafts: { ...d.drafts, [date]: next } };
+          });
+          setWeatherState(id, null);
+        });
+      } catch (error) {
+        if (active()) setWeatherState(id, { status: "error", code: error.code, message: error instanceof TypeError ? "네트워크에 연결할 수 없어요. 연결 상태를 확인해 주세요." : error.message });
+      } finally {
+        if (active()) weatherRequests.current.delete(id);
+      }
+    };
     // Each fragment's writes are serialized; errors are reported (alert + refresh) by report().
     // A pictured day is re-read after a successful write: entriesChanged, or the picture being gone.
     const writeEntry = (date, id, operation) => {
@@ -157,7 +201,7 @@ export function StoreProvider({ children }) {
       return saving;
     };
     return {
-      ready: db !== null, authed, error, db: cur, refresh, exhibitionSaving, journalComposers,
+      ready: db !== null, authed, error, db: cur, refresh, exhibitionSaving, journalComposers, entryWeatherStates, retryEntryWeather,
       isCurrentSession: () => version === sessionVersion.current,
       setJournalComposer: (date, patch) => {
         if (version !== sessionVersion.current) return;
@@ -189,14 +233,25 @@ export function StoreProvider({ children }) {
       /** Today or any past day; a day without a picture keeps its entries in drafts. */
       addEntry: (date, text) => {
         const entry = { id: crypto.randomUUID(), at: new Date().toISOString(), text };
+        const wantsWeather = cur.capabilities?.weather && date === todayKey();
+        if (wantsWeather) {
+          weatherRequests.current.set(entry.id, "saving");
+          setWeatherState(entry.id, { status: "saving" });
+        }
         update(d => withEntries(d, date, list => [...list, entry]));
-        writeEntry(date, entry.id, async () => {
-          // The weather right now only describes a fragment written today.
-          const coords = cur.capabilities?.weather && date === todayKey() ? await getCoarseCoords() : null;
-          requireThisSession();
-          const r = await api("POST", "/api/me/entries", { date, entry, ...(coords ?? {}) });
+        const saving = writeEntry(date, entry.id, async () => {
+          const r = await api("POST", "/api/me/entries", { date, entry });
           updateThisSession(d => withEntries(d, date, list => list.map(e => e.id === entry.id ? { ...r.entry, text: e.text === entry.text ? r.entry.text : e.text } : e)));
         });
+        if (wantsWeather) {
+          const finishSaving = () => {
+            if (version !== sessionVersion.current || weatherRequests.current.get(entry.id) !== "saving") return false;
+            weatherRequests.current.delete(entry.id);
+            setWeatherState(entry.id, null);
+            return true;
+          };
+          saving.then(() => { if (finishSaving()) void retryEntryWeather(date, entry.id); }, finishSaving);
+        }
         return entry;
       },
       flushEntries: () => pendingEntries.current.flush(),
@@ -206,6 +261,8 @@ export function StoreProvider({ children }) {
       },
       /** Resolves to { artworkRemoved }: true when the day's last fragment took its picture with it. */
       removeEntry: (date, id) => {
+        weatherRequests.current.delete(id);
+        setWeatherState(id, null);
         update(d => withEntries(d, date, list => list.filter(e => e.id !== id)));
         return writeEntry(date, id, () => api("DELETE", `/api/me/entries/${encodeURIComponent(id)}`));
       },
@@ -224,7 +281,7 @@ export function StoreProvider({ children }) {
       },
       setExhibitPublic: on => { report(saveExhibition({ isPublic: on })); },
     };
-  }, [db, authed, error, refresh, update, report, requestSong, applyArtwork, exhibitionSaving, saveExhibition, newSession, trackWrite, journalComposers]);
+  }, [db, authed, error, refresh, update, report, requestSong, applyArtwork, exhibitionSaving, saveExhibition, newSession, trackWrite, journalComposers, entryWeatherStates]);
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }
 export function useStore() { const s = useContext(Ctx); if (!s) throw new Error("useStore must be used inside StoreProvider"); return s; }
