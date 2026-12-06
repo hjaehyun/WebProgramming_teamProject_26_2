@@ -4,7 +4,7 @@ import {authenticated,body,json,mutation,rpcError,run} from "./request";
 import {dateSchema,entrySchema,seoulDate} from "./core/domain";
 import {removeArtworkFolder} from "./artwork-files";
 import {entryView} from "./data";
-import {lookupWeather,readCoords,weatherEnabled} from "./weather";
+import {lookupWeather,lookupWeatherOrThrow,readCoords,weatherEnabled,WeatherLookupError} from "./weather";
 export function entryPost(request:Request) { return run(async()=>{
   mutation(request);const {db}=await authenticated();
   const input=await body(request);
@@ -21,6 +21,49 @@ export function entryPost(request:Request) { return run(async()=>{
   } catch { /* saved without weather */ }
   return json({entry:entryView(row)});
 }); }
+
+export function entryWeatherPost(request: Request, id: string) {
+  return run(async () => {
+    mutation(request);
+    const { db, user } = await authenticated();
+    z.uuid().parse(id);
+    if (!weatherEnabled()) return json({ code: "weather_disabled", error: "날씨 서비스 연결 설정이 필요해요." }, 503);
+
+    const readOwnedEntry = async () => {
+      const result = await db.from("entries").select("id,entry_date,created_at,weather_code,temp_c")
+        .eq("id", id).eq("user_id", user.id).maybeSingle();
+      if (result.error) throw result.error;
+      return result.data;
+    };
+    const missing = () => json({ code: "entry_missing", error: "날씨를 기록할 조각을 찾지 못했어요." }, 404);
+    const persistFailure = () => json({ code: "weather_write_failed", error: "조회한 날씨를 저장하지 못했어요. 다시 확인해 주세요." }, 503);
+    const reply = (row: { id: string; weather_code: string; temp_c: number | string }) =>
+      json({ entry: { id: row.id, weather: { weather: row.weather_code, tempC: Number(row.temp_c) } } });
+
+    const entry = await readOwnedEntry();
+    if (!entry) return missing();
+    if (entry.weather_code) return reply(entry);
+    if (entry.entry_date !== seoulDate())
+      return json({ code: "entry_date", error: "날씨는 조각을 작성한 당일에만 추가할 수 있어요." }, 409);
+    const input = await body(request);
+    const coords = readCoords(input);
+    if (!coords) return json({ code: "unsupported_location", error: "기상청 예보를 조회할 수 있는 국내 위치가 필요해요." }, 422);
+
+    let weather;
+    try { weather = await lookupWeatherOrThrow(coords, new Date(entry.created_at)); }
+    catch (error) {
+      if (error instanceof WeatherLookupError) return json({ code: error.code, error: error.message }, error.status);
+      throw error;
+    }
+    const result = await db.rpc("set_entry_weather", { p_id: id, p_code: weather.weather, p_temp: weather.tempC });
+    if (result.error) return persistFailure();
+    // The write-once RPC can skip a deleted entry or one already completed by another tab.
+    const stored = await readOwnedEntry();
+    if (!stored) return missing();
+    return stored.weather_code ? reply(stored) : persistFailure();
+  });
+}
+
 export function entryChange(request:Request,id:string,remove=false) {return run(async()=>{
   mutation(request);const {db,user}=await authenticated();z.uuid().parse(id);
   if(remove) {

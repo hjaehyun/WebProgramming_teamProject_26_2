@@ -10,7 +10,11 @@ export type EntryWeather = { weather: WeatherCode; tempC: number };
 type Item = { category: string; fcstDate: string; fcstTime: string; fcstValue: string };
 
 const ENDPOINT = "https://apis.data.go.kr/1360000/VilageFcstInfoService_2.0/getUltraSrtFcst";
-const TIMEOUT_MS = 2500;
+const TIMEOUT_MS = 8000;
+
+export class WeatherLookupError extends Error {
+  constructor(public code: string, message: string, public status = 503) { super(message); }
+}
 
 /** The feature is on only when the server has a KMA key. Apply the entry_weather migration before setting it. */
 export function weatherEnabled() { return Boolean(process.env.KMA_SERVICE_KEY?.trim()); }
@@ -59,17 +63,27 @@ export function toWeather(items: Item[]): EntryWeather | null {
 }
 
 // One KMA call per grid cell and forecast issue, shared by everyone writing nearby.
-const cache = new Map<string, Promise<EntryWeather | null>>();
+const cache = new Map<string, Promise<EntryWeather>>();
 
 export function lookupWeather(coords: { lat: number; lon: number }, now = new Date()): Promise<EntryWeather | null> {
+  return lookupWeatherOrThrow(coords, now).catch(() => null);
+}
+
+export async function lookupWeatherOrThrow(coords: { lat: number; lon: number }, now: Date): Promise<EntryWeather> {
   const key = process.env.KMA_SERVICE_KEY?.trim();
-  if (!key) return Promise.resolve(null);
+  if (!key) throw new WeatherLookupError("weather_disabled", "날씨 서비스 연결 설정이 필요해요.");
   const { nx, ny } = toGrid(coords.lat, coords.lon), base = baseTime(now);
   const id = `${base.base_date}${base.base_time}:${nx}:${ny}`;
   const hit = cache.get(id);
   if (hit) return hit;
   if (cache.size >= 300) cache.clear();
-  const pending = request(key, base, nx, ny).catch(() => null).then(w => { if (!w) cache.delete(id); return w; });
+  const pending = request(key, base, nx, ny).catch((error: unknown) => {
+    if (cache.get(id) === pending) cache.delete(id);
+    if (error instanceof WeatherLookupError) throw error;
+    if (error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError"))
+      throw new WeatherLookupError("provider_timeout", "기상청 응답이 늦어졌어요. 잠시 후 다시 확인해 주세요.", 504);
+    throw new WeatherLookupError("provider_unavailable", "기상청에 연결하지 못했어요. 잠시 후 다시 확인해 주세요.");
+  });
   cache.set(id, pending);
   return pending;
 }
@@ -79,12 +93,16 @@ async function request(key: string, base: { base_date: string; base_time: string
   const serviceKey = key.includes("%") ? key : encodeURIComponent(key);
   const query = new URLSearchParams({ pageNo: "1", numOfRows: "60", dataType: "JSON", ...base, nx: String(nx), ny: String(ny) });
   const response = await fetch(`${ENDPOINT}?serviceKey=${serviceKey}&${query}`, { cache: "no-store", signal: AbortSignal.timeout(TIMEOUT_MS) });
-  const data = response.ok ? await response.json().catch(() => null) : null;
-  const items = data?.response?.header?.resultCode === "00" ? data.response.body?.items?.item : null;
-  if (!Array.isArray(items)) {
-    // Never log the key, the request URL or the location.
-    console.warn("[weather] lookup failed", { status: response.status, code: data?.response?.header?.resultCode ?? null });
-    return null;
-  }
-  return toWeather(items);
+  const data = response.ok ? await response.json() : null;
+  const code = data?.response?.header?.resultCode;
+  if (response.status === 429 || code === "22")
+    throw new WeatherLookupError("provider_quota", "기상청 조회 한도에 도달했어요. 잠시 후 다시 확인해 주세요.", 429);
+  if (code === "03")
+    throw new WeatherLookupError("forecast_missing", "기상청에 이 위치와 시각의 예보가 없어요.");
+  if (!response.ok || code !== "00")
+    throw new WeatherLookupError("provider_unavailable", "기상청이 날씨 요청을 처리하지 못했어요. 잠시 후 다시 확인해 주세요.");
+  const items = data.response.body?.items?.item;
+  const weather = Array.isArray(items) ? toWeather(items) : null;
+  if (!weather) throw new WeatherLookupError("forecast_missing", "기상청에 이 위치와 시각의 예보가 없어요.");
+  return weather;
 }
